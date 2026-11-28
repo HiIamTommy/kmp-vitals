@@ -1,0 +1,16 @@
+[package]
+name = "vitals-runner"
+description = "Runs ./gradlew for Vitals and turns its output into readable results"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
