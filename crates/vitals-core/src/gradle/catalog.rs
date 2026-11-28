@@ -40,7 +40,13 @@ pub struct CatalogPlugin {
 
 #[derive(Debug, thiserror::Error)]
 #[error("neplatný version catalog: {0}")]
-pub struct CatalogError(#[from] toml::de::Error);
+pub struct CatalogError(Box<toml::de::Error>);
+
+impl From<toml::de::Error> for CatalogError {
+    fn from(e: toml::de::Error) -> Self {
+        CatalogError(Box::new(e))
+    }
+}
 
 impl VersionCatalog {
     pub fn parse(text: &str) -> Result<VersionCatalog, CatalogError> {

@@ -59,7 +59,7 @@ pub enum ConfigError {
     #[error("nejde přečíst {0}: {1}")]
     Io(String, std::io::Error),
     #[error("chyba v {0}: {1}")]
-    Parse(String, toml::de::Error),
+    Parse(String, Box<toml::de::Error>),
 }
 
 impl Config {
@@ -71,7 +71,7 @@ impl Config {
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|e| ConfigError::Io(path.display().to_string(), e))?;
-        Config::parse(&text).map_err(|e| ConfigError::Parse(FILE_NAME.to_string(), e))
+        Config::parse(&text).map_err(|e| ConfigError::Parse(FILE_NAME.to_string(), Box::new(e)))
     }
 
     pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
