@@ -1,0 +1,178 @@
+//! `vitals check`: kontrola zdraví projektu.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use vitals_core::report::RunOptions;
+use vitals_core::ui::SharedUiMode;
+use vitals_core::{all_rules, Area, Config, Project, Report, Severity};
+
+use crate::style;
+
+pub struct CheckArgs<'a> {
+    pub path: &'a Path,
+    pub json: bool,
+    pub areas: Vec<Area>,
+    pub fail_on: Severity,
+    pub fast: bool,
+}
+
+/// Vrátí exit code: 0 = v pořádku, 1 = nálezy aspoň `fail_on`.
+pub fn run(args: CheckArgs) -> Result<i32> {
+    let project = Project::load(args.path)?;
+    let config = Config::load(&project.root).context("chyba v konfiguraci")?;
+    let opts = RunOptions {
+        areas: args.areas,
+        fast_only: args.fast,
+    };
+    let report = Report::run(&project, &all_rules(), &config, &opts);
+    if args.json {
+        println!("{}", report.to_json());
+    } else {
+        print_report(&report);
+    }
+    Ok(if report.has_at_least(args.fail_on) {
+        1
+    } else {
+        0
+    })
+}
+
+pub fn shared_ui_label(mode: SharedUiMode) -> &'static str {
+    match mode {
+        SharedUiMode::None => "žádné (oblast ui se přeskočí)",
+        SharedUiMode::Partial => "částečně sdílené (Compose Multiplatform)",
+        SharedUiMode::Full => "plně sdílené (Compose Multiplatform)",
+    }
+}
+
+fn print_report(r: &Report) {
+    let p = &r.project;
+    let mut versions = Vec::new();
+    if let Some(v) = &p.kotlin {
+        versions.push(format!("Kotlin {v}"));
+    }
+    if let Some(v) = &p.gradle {
+        versions.push(format!("Gradle {v}"));
+    }
+    if let Some(v) = &p.agp {
+        versions.push(format!("AGP {v}"));
+    }
+    if let Some(v) = &p.compose_multiplatform {
+        versions.push(format!("Compose MP {v}"));
+    }
+    let name = p.name.clone().unwrap_or_else(|| p.root.clone());
+    println!(
+        "{} {}",
+        style::bold(&name),
+        style::dim(&if versions.is_empty() {
+            String::new()
+        } else {
+            format!("({})", versions.join(", "))
+        })
+    );
+    println!("Sdílené UI: {}", shared_ui_label(p.shared_ui.mode));
+    println!();
+
+    for f in &r.findings {
+        print!(
+            "{} {}  {}",
+            style::severity_badge(f.severity),
+            style::dim(&f.rule),
+            style::bold(&f.message)
+        );
+        println!();
+        if let Some(loc) = &f.location {
+            println!("        {}", style::cyan(&loc.to_string()));
+        }
+        if let Some(why) = &f.why {
+            println!("        {} {why}", style::dim("Proč:"));
+        }
+        if let Some(fix) = &f.fix {
+            let mut lines = fix.lines();
+            if let Some(first) = lines.next() {
+                println!("        {} {first}", style::green("Oprava:"));
+            }
+            for l in lines {
+                println!("                {l}");
+            }
+        }
+        if let Some(docs) = &f.docs {
+            println!("        {}", style::dim(docs));
+        }
+        println!();
+    }
+
+    println!(
+        "{} {}/100",
+        style::bold("Skóre zdraví:"),
+        style::score(r.score).trim_start()
+    );
+    for a in &r.areas {
+        let mut parts = Vec::new();
+        if a.errors > 0 {
+            parts.push(style::plural(a.errors, "chyba", "chyby", "chyb"));
+        }
+        if a.warnings > 0 {
+            parts.push(style::plural(
+                a.warnings,
+                "varování",
+                "varování",
+                "varování",
+            ));
+        }
+        if a.infos > 0 {
+            parts.push(style::plural(a.infos, "tip", "tipy", "tipů"));
+        }
+        let detail = if parts.is_empty() {
+            style::green("v pořádku")
+        } else {
+            parts.join(", ")
+        };
+        println!(
+            "  {:<9} {} {}  {}",
+            a.area.as_str(),
+            style::score(a.score),
+            style::bar(a.score),
+            detail
+        );
+    }
+    if r.findings.is_empty() {
+        println!();
+        println!("{}", style::green("Žádné problémy nenalezeny."));
+    }
+}
+
+/// `vitals rules`: seznam všech pravidel.
+pub fn list_rules(json: bool) {
+    let rules = all_rules();
+    if json {
+        let v: Vec<_> = rules
+            .iter()
+            .map(|r| {
+                let m = r.meta();
+                serde_json::json!({
+                    "id": m.id,
+                    "area": m.area,
+                    "severity": m.severity,
+                    "title": m.title,
+                    "why": m.why,
+                    "docs": m.docs,
+                    "fast": m.fast,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        return;
+    }
+    for r in &rules {
+        let m = r.meta();
+        println!(
+            "{}  {:<9} {}  {}",
+            style::bold(m.id),
+            m.area.as_str(),
+            style::severity_badge(m.severity),
+            m.title
+        );
+    }
+}

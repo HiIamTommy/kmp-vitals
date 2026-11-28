@@ -747,7 +747,12 @@ fn empty_source_sets(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
                 continue;
             }
             let mut any_file = false;
-            walk_files(&p.root, &set.dir, &mut |_| any_file = true);
+            walk_files(&p.root, &set.dir, &mut |f| {
+                // `.gitkeep` jen drží prázdnou složku v gitu.
+                if f.file_name().is_none_or(|n| n != ".gitkeep") {
+                    any_file = true;
+                }
+            });
             if !any_file {
                 out.push(
                     meta.finding(format!(
