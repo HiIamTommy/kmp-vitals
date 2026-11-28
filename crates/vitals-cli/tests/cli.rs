@@ -65,3 +65,67 @@ fn not_a_gradle_project() {
     assert_eq!(code, 2);
     assert!(err.contains("settings.gradle"), "{err}");
 }
+
+/// Kopie testovacího projektu s falešným gradlew, který jen vypíše argumenty.
+#[cfg(unix)]
+fn project_with_fake_gradle(name: &str, script_body: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(&fixture(name), dir.path());
+    std::fs::write(
+        dir.path().join("gradlew"),
+        format!("#!/bin/sh\n{script_body}\n"),
+    )
+    .unwrap();
+    dir
+}
+
+#[cfg(unix)]
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir_all(&target).unwrap();
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_command_runs_mapped_gradle_task() {
+    let dir = project_with_fake_gradle(
+        "compose-mp",
+        "echo \"args: $*\"\necho '> Task :composeApp:testDebugUnitTest'\necho 'BUILD SUCCESSFUL in 1s'",
+    );
+    let (code, out, err) = vitals(&["-C", dir.path().to_str().unwrap(), "test", "--verbose"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("args: :composeApp:testDebugUnitTest --console=plain"),
+        "{out}"
+    );
+    assert!(err.contains("✓ Hotovo"), "{err}");
+    assert!(dir.path().join(".vitals/history/builds.jsonl").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_build_shows_known_failure_hint() {
+    let dir = project_with_fake_gradle(
+        "compose-mp",
+        "echo 'SDK location not found. Define a valid SDK location with an ANDROID_HOME environment variable' >&2\necho 'BUILD FAILED in 1s'\nexit 1",
+    );
+    let (code, _, err) = vitals(&["-C", dir.path().to_str().unwrap(), "build", "--no-check"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("RUN-007"), "{err}");
+    assert!(err.contains("✗ Build selhal"), "{err}");
+}
+
+#[test]
+fn run_ios_explains_it_is_not_ready() {
+    let p = fixture("compose-mp");
+    let (code, _, err) = vitals(&["-C", p.to_str().unwrap(), "run", "ios"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("macOS"), "{err}");
+}

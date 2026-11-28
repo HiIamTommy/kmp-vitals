@@ -14,6 +14,7 @@ vitals-core = { path = "crates/vitals-core" }
 vitals-runner = { path = "crates/vitals-runner" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

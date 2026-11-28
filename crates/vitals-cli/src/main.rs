@@ -1,15 +1,16 @@
+mod build;
 mod check;
 mod style;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use vitals_core::{Area, Severity};
 
 /// Vitals: kontrola zdraví a jednodušší build Kotlin Multiplatform projektů.
 #[derive(Parser)]
-#[command(name = "vitals", version, about, propagate_version = true)]
+#[command(name = "vitals", version, about)]
 struct Cli {
     /// Složka projektu (výchozí je aktuální složka).
     #[arg(short = 'C', long = "project", global = true, default_value = ".")]
@@ -45,6 +46,85 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Sestaví a spustí aplikaci (android, desktop, web; ios přijde v další verzi).
+    Run {
+        #[arg(value_enum)]
+        target: RunTargetArg,
+        /// Modul aplikace (např. :composeApp). Výchozí se zjistí z projektu nebo z vitals.toml.
+        #[arg(long, short)]
+        module: Option<String>,
+        /// Release varianta.
+        #[arg(long)]
+        release: bool,
+        #[command(flatten)]
+        exec: ExecArgs,
+    },
+    /// Spustí testy. Bez argumentu rychlé testy commonTest na JVM.
+    Test {
+        #[arg(value_enum)]
+        target: Option<TestTargetArg>,
+        /// Testy pro všechny targety (stejné jako `vitals test all`).
+        #[arg(long)]
+        all: bool,
+        #[arg(long, short)]
+        module: Option<String>,
+        #[command(flatten)]
+        exec: ExecArgs,
+    },
+    /// Sestaví všechny targety (`assemble`), s --release jen release varianty.
+    Build {
+        #[arg(long)]
+        release: bool,
+        #[command(flatten)]
+        exec: ExecArgs,
+    },
+    /// Pošle libovolné argumenty přímo do ./gradlew (s čitelným výstupem a logem).
+    Gradle {
+        /// Argumenty pro Gradle, např. `vitals gradle :shared:dependencies`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+        /// Ukázat celý výstup Gradle (musí být před argumenty pro Gradle).
+        #[arg(long)]
+        verbose: bool,
+    },
+}
+
+#[derive(Args)]
+struct ExecArgs {
+    /// Ukázat celý výstup Gradle.
+    #[arg(long, short)]
+    verbose: bool,
+    /// Nespouštět rychlou kontrolu projektu před buildem.
+    #[arg(long)]
+    no_check: bool,
+    /// Další argumenty pro Gradle za `--`.
+    #[arg(last = true)]
+    extra: Vec<String>,
+}
+
+impl ExecArgs {
+    fn into_options(self) -> build::ExecOptions {
+        build::ExecOptions {
+            verbose: self.verbose,
+            no_check: self.no_check,
+            extra: self.extra,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RunTargetArg {
+    Android,
+    Ios,
+    Desktop,
+    Web,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TestTargetArg {
+    Android,
+    Ios,
+    All,
 }
 
 fn parse_area(s: &str) -> Result<Area, String> {
@@ -75,6 +155,38 @@ fn main() -> ExitCode {
             check::list_rules(json);
             Ok(0)
         }
+        Command::Run {
+            target,
+            module,
+            release,
+            exec,
+        } => run_app(&cli.project, target, module.as_deref(), release, exec),
+        Command::Test {
+            target,
+            all,
+            module,
+            exec,
+        } => run_tests(&cli.project, target, all, module.as_deref(), exec),
+        Command::Build { release, exec } => build::load(&cli.project).and_then(|(p, c)| {
+            build::install_ctrlc();
+            build::execute(
+                &p,
+                &c,
+                vitals_runner::plan_build(release),
+                &exec.into_options(),
+            )
+        }),
+        Command::Gradle { args, verbose } => vitals_core::Project::find_root(&cli.project)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "v {} ani výš není settings.gradle(.kts), nejde o Gradle projekt",
+                    cli.project.display()
+                )
+            })
+            .and_then(|root| {
+                build::install_ctrlc();
+                build::run_and_report(&root, &args, "gradle", verbose)
+            }),
     };
     match result {
         Ok(code) => ExitCode::from(code as u8),
@@ -83,4 +195,51 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn run_app(
+    path: &std::path::Path,
+    target: RunTargetArg,
+    module: Option<&str>,
+    release: bool,
+    exec: ExecArgs,
+) -> anyhow::Result<i32> {
+    use vitals_runner::RunTarget;
+    let target = match target {
+        RunTargetArg::Android => RunTarget::Android,
+        RunTargetArg::Desktop => RunTarget::Desktop,
+        RunTargetArg::Web => RunTarget::Web,
+        RunTargetArg::Ios => anyhow::bail!(
+            "`vitals run ios` přijde v další verzi (jen na macOS). Zatím spusť aplikaci z Xcode, nebo `vitals gradle :<modul>:linkDebugFrameworkIosSimulatorArm64`."
+        ),
+    };
+    let (project, config) = build::load(path)?;
+    let plan = vitals_runner::plan_run(&project, &config, target, module, release)?;
+    build::install_ctrlc();
+    build::execute(&project, &config, plan, &exec.into_options())
+}
+
+fn run_tests(
+    path: &std::path::Path,
+    target: Option<TestTargetArg>,
+    all: bool,
+    module: Option<&str>,
+    exec: ExecArgs,
+) -> anyhow::Result<i32> {
+    use vitals_runner::TestTarget;
+    let target = match (target, all) {
+        (_, true) | (Some(TestTargetArg::All), _) => TestTarget::All,
+        (Some(TestTargetArg::Android), _) => TestTarget::Android,
+        (Some(TestTargetArg::Ios), _) => {
+            if !cfg!(target_os = "macos") {
+                anyhow::bail!("testy pro iOS simulátor jdou spustit jen na macOS");
+            }
+            TestTarget::Ios
+        }
+        (None, false) => TestTarget::Default,
+    };
+    let (project, config) = build::load(path)?;
+    let plan = vitals_runner::plan_test(&project, &config, target, module)?;
+    build::install_ctrlc();
+    build::execute(&project, &config, plan, &exec.into_options())
 }
