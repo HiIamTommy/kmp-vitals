@@ -60,6 +60,11 @@ fn xmx_mb(cmdline: &str) -> Option<u64> {
 
 /// Rozpozná daemon z příkazové řádky procesu.
 pub fn classify(pid: u32, memory_mb: Option<u64>, cmdline: &str) -> Option<Daemon> {
+    // Jen skutečné JVM procesy. Shell nebo grep, který má název třídy v argumentech,
+    // nesmí skončit v seznamu (a hlavně ne v `daemons stop --all`).
+    if !is_java_process(cmdline) || pid == std::process::id() {
+        return None;
+    }
     let kind = if cmdline.contains(GRADLE_MAIN) {
         DaemonKind::Gradle
     } else if cmdline.contains(KOTLIN_MAIN) {
@@ -81,6 +86,22 @@ pub fn classify(pid: u32, memory_mb: Option<u64>, cmdline: &str) -> Option<Daemo
         memory_mb,
         max_heap_mb: xmx_mb(cmdline),
     })
+}
+
+/// První token příkazové řádky je `java` / `java.exe` (případně s cestou, i v uvozovkách).
+fn is_java_process(cmdline: &str) -> bool {
+    let trimmed = cmdline.trim_start();
+    let exe = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("")
+    };
+    let name = exe
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(exe)
+        .to_ascii_lowercase();
+    matches!(name.as_str(), "java" | "java.exe" | "javaw.exe")
 }
 
 /// Rozparsuje výstup `ps -eo pid=,rss=,args=` (RSS v kB).
@@ -193,11 +214,12 @@ mod tests {
     fn parses_ps_output() {
         let ps = "\
   101  2048 /usr/bin/zsh
+  102  2048 bash -c grep org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.10.2
  4242 812000 /opt/jdk/bin/java -XX:MaxMetaspaceSize=384m -Xmx4g -Dfile.encoding=UTF-8 -cp /home/me/.gradle/wrapper/dists/gradle-8.10.2-bin/x/gradle-8.10.2/lib/gradle-launcher-8.10.2.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.10.2
  5151 400000 /opt/jdk/bin/java -cp /home/me/.gradle/caches/modules-2/kotlin-compiler-embeddable-2.1.0.jar:/x/kotlin-daemon-2.1.0.jar -Xmx2048m org.jetbrains.kotlin.daemon.KotlinCompileDaemon --daemon-runFilesPath /tmp
 ";
         let d = parse_ps(ps);
-        assert_eq!(d.len(), 2);
+        assert_eq!(d.len(), 2, "{d:?}");
         assert_eq!(d[0].pid, 4242);
         assert_eq!(d[0].kind, DaemonKind::Gradle);
         assert_eq!(d[0].version.as_deref(), Some("8.10.2"));

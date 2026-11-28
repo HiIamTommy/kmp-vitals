@@ -9,7 +9,7 @@ Vitals doplňuje [KDoctor](https://github.com/Kotlin/kdoctor): KDoctor kontroluj
 
 ## Stav
 
-Hotový je první krok MVP z [docs/PLAN.md](docs/PLAN.md): kontrola oblastí `build` a `deps` (21 pravidel) a jednodušší spouštění Gradle (`run android`, `test`, `build`, `gradle`). Na řadě je `run ios`, `daemons` a `clean`.
+Hotové jsou první tři kroky MVP z [docs/PLAN.md](docs/PLAN.md): kontrola oblastí `build` a `deps` (21 pravidel), jednodušší spouštění Gradle (`run android`, `run ios`, `test`, `build`, `gradle`) a údržba (`daemons`, `clean`). Na řadě je oblast `code` a `ui` (tree-sitter).
 
 ## Instalace
 
@@ -30,11 +30,19 @@ vitals check --fail-on warning  # pro CI: nenulový exit code už při varován�
 vitals rules                  # seznam všech pravidel
 
 vitals run android            # installDebug + spuštění aplikace přes adb
+vitals run ios                # jen macOS: xcodebuild pro simulátor, instalace a spuštění
+vitals run ios --simulator "iPhone 16 Pro"
 vitals run desktop | web      # Compose desktop / wasmJs, pokud je projekt má
 vitals test                   # rychlé testy commonTest na JVM
 vitals test android | ios | all
 vitals build [--release]
 vitals gradle <cokoli>        # libovolné argumenty přímo do ./gradlew
+
+vitals daemons                # běžící Gradle a Kotlin daemony (paměť, verze)
+vitals daemons stop [--all]   # gradlew --stop, s --all i daemony jiných verzí
+vitals clean                  # ukáže úrovně úklidu a kolik místa uvolní, nic nemaže
+vitals clean build-dirs       # smaže build/, .gradle/ a .kotlin/ (zeptá se, --yes bez ptaní)
+vitals clean konan | gradle-cache
 ```
 
 Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické soubory, pár ms); vypíná se přes `--no-check`. Přepínač `--verbose` ukáže celý výstup Gradle, další argumenty pro Gradle jdou za `--` (`vitals build -- --scan`). Celý log každého běhu je v `.vitals/logs/`, doby buildů v `.vitals/history/`. Složka `.vitals/` má vlastní `.gitignore`.
@@ -54,6 +62,8 @@ exclude = ["legacy/**"]
 [run]
 android-module = ":composeApp"
 test-module = ":shared"
+ios-scheme = "iosApp"
+ios-simulator = "iPhone 16 Pro"
 ```
 
 ## Vývoj

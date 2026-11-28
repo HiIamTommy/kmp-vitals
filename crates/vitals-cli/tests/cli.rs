@@ -122,10 +122,58 @@ fn failed_build_shows_known_failure_hint() {
     assert!(err.contains("✗ Build selhal"), "{err}");
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
-fn run_ios_explains_it_is_not_ready() {
+fn run_ios_needs_macos() {
     let p = fixture("compose-mp");
     let (code, _, err) = vitals(&["-C", p.to_str().unwrap(), "run", "ios"]);
     assert_eq!(code, 2);
     assert!(err.contains("macOS"), "{err}");
+}
+
+#[test]
+fn clean_lists_levels_without_deleting() {
+    let p = fixture("compose-mp");
+    let (code, out, _) = vitals(&["-C", p.to_str().unwrap(), "clean", "--json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let levels: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["level"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(levels, ["project", "build-dirs", "konan", "gradle-cache"]);
+}
+
+#[test]
+fn clean_build_dirs_needs_yes_when_not_interactive() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("settings.gradle.kts"),
+        "include(\":app\")\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("app/build")).unwrap();
+    std::fs::write(dir.path().join("app/build/out.bin"), vec![0u8; 10]).unwrap();
+    let root = dir.path().to_str().unwrap();
+
+    let (code, _, err) = vitals(&["-C", root, "clean", "build-dirs"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--yes"));
+    assert!(dir.path().join("app/build").exists());
+
+    let (code, out, err) = vitals(&["-C", root, "clean", "build-dirs", "--yes"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Uvolněno"));
+    assert!(!dir.path().join("app/build").exists());
+}
+
+#[test]
+fn daemons_json() {
+    let (code, out, err) = vitals(&["daemons", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(serde_json::from_str::<serde_json::Value>(&out)
+        .unwrap()
+        .is_array());
 }
