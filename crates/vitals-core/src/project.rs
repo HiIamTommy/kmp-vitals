@@ -1,0 +1,558 @@
+//! Model KMP projektu sestavený ze statických souborů.
+//!
+//! Model se sestaví jednou a všechna pravidla nad ním jen čtou.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::gradle::{self, BuildScript, Properties, Settings, VersionCatalog};
+use crate::ui::{detect_shared_ui, SharedUi};
+use crate::version::Version;
+
+pub const WRAPPER_JAR: &str = "gradle/wrapper/gradle-wrapper.jar";
+pub const KMP_PLUGIN: &str = "org.jetbrains.kotlin.multiplatform";
+pub const ANDROID_APP_PLUGIN: &str = "com.android.application";
+pub const ANDROID_LIB_PLUGIN: &str = "com.android.library";
+/// Nový Android KMP library plugin (AGP 8.8+).
+pub const ANDROID_KMP_LIB_PLUGIN: &str = "com.android.kotlin.multiplatform.library";
+pub const COMPOSE_MP_PLUGIN: &str = "org.jetbrains.compose";
+pub const COMPOSE_COMPILER_PLUGIN: &str = "org.jetbrains.kotlin.plugin.compose";
+pub const KOTLIN_ANDROID_PLUGIN: &str = "org.jetbrains.kotlin.android";
+pub const KOTLIN_JVM_PLUGIN: &str = "org.jetbrains.kotlin.jvm";
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("{0} není adresář")]
+    NotADirectory(PathBuf),
+    #[error("v {0} ani v nadřazených složkách není settings.gradle(.kts), nejde o Gradle projekt")]
+    NotGradleProject(PathBuf),
+    #[error("nejde přečíst {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{path}: {source}")]
+    Catalog {
+        path: PathBuf,
+        source: gradle::catalog::CatalogError,
+    },
+}
+
+/// Soubor načtený z projektu (cesta relativně ke kořeni projektu).
+#[derive(Debug, Clone)]
+pub struct ProjectFile<T> {
+    pub path: PathBuf,
+    pub value: T,
+}
+
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub root: PathBuf,
+    pub settings: Option<ProjectFile<Settings>>,
+    pub gradle_properties: Option<ProjectFile<Properties>>,
+    pub wrapper_properties: Option<ProjectFile<Properties>>,
+    pub catalog: Option<ProjectFile<VersionCatalog>>,
+    pub has_gradlew: bool,
+    pub has_gradlew_bat: bool,
+    /// `gradle/wrapper/gradle-wrapper.jar`, bez kterého gradlew nic nespustí.
+    pub has_wrapper_jar: bool,
+    /// Kořenový build skript (`:`) je v seznamu modulů jako první.
+    pub modules: Vec<Module>,
+    /// Složky s Xcode projektem (typicky `iosApp`).
+    pub ios_apps: Vec<IosApp>,
+    pub shared_ui: SharedUi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleKind {
+    /// Kotlin Multiplatform modul.
+    Multiplatform,
+    AndroidApp,
+    AndroidLibrary,
+    Jvm,
+    /// Kořenový projekt nebo modul bez známého pluginu.
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct Module {
+    /// Gradle cesta (`:`, `:shared`, `:feature:login`).
+    pub path: String,
+    /// Složka modulu relativně ke kořeni projektu.
+    pub dir: PathBuf,
+    /// Build skript relativně ke kořeni projektu.
+    pub build_file: Option<PathBuf>,
+    pub script: Option<BuildScript>,
+    /// ID použitých (applied) pluginů, aliasy z catalogu jsou přeložené na ID.
+    pub plugin_ids: Vec<String>,
+    pub kind: ModuleKind,
+    /// Source sety nalezené na disku (`src/commonMain`, `src/iosMain`, ...).
+    pub source_sets: BTreeMap<String, SourceSet>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SourceSet {
+    pub name: String,
+    /// Složka relativně ke kořeni projektu.
+    pub dir: PathBuf,
+    /// Kotlin/Java soubory relativně ke kořeni projektu.
+    pub kotlin_files: Vec<PathBuf>,
+    pub java_files: Vec<PathBuf>,
+    pub has_compose_resources: bool,
+}
+
+impl SourceSet {
+    pub fn code_file_count(&self) -> usize {
+        self.kotlin_files.len() + self.java_files.len()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IosApp {
+    pub dir: PathBuf,
+    pub xcodeproj: Option<PathBuf>,
+    pub swift_files: Vec<PathBuf>,
+}
+
+impl Module {
+    pub fn has_plugin(&self, id: &str) -> bool {
+        self.plugin_ids.iter().any(|p| p == id)
+    }
+
+    pub fn is_multiplatform(&self) -> bool {
+        self.kind == ModuleKind::Multiplatform
+    }
+
+    pub fn display_name(&self) -> &str {
+        if self.path == ":" {
+            "(root)"
+        } else {
+            &self.path
+        }
+    }
+
+    /// Hodnota `applicationId = "..."` z build skriptu, pokud je napsaná jako literál.
+    pub fn application_id(&self) -> Option<String> {
+        self.string_property("applicationId")
+    }
+
+    pub fn namespace(&self) -> Option<String> {
+        self.string_property("namespace")
+    }
+
+    fn string_property(&self, name: &str) -> Option<String> {
+        let script = self.script.as_ref()?;
+        let re = regex::Regex::new(&format!(r#"\b{name}\s*=?\s*["']([^"']+)["']"#)).ok()?;
+        re.captures(&script.code).map(|c| c[1].to_string())
+    }
+}
+
+impl Project {
+    /// Najde kořen Gradle projektu (složku se `settings.gradle(.kts)`) od `start` nahoru.
+    pub fn find_root(start: &Path) -> Option<PathBuf> {
+        let mut dir = simplify_path(start.canonicalize().ok()?);
+        loop {
+            if dir.join("settings.gradle.kts").is_file() || dir.join("settings.gradle").is_file() {
+                return Some(dir);
+            }
+            if !dir.pop() {
+                return None;
+            }
+        }
+    }
+
+    /// Načte projekt. `start` může být kořen nebo kterákoli složka uvnitř.
+    pub fn load(start: &Path) -> Result<Project, LoadError> {
+        if !start.is_dir() {
+            return Err(LoadError::NotADirectory(start.to_path_buf()));
+        }
+        let root = Self::find_root(start)
+            .ok_or_else(|| LoadError::NotGradleProject(start.to_path_buf()))?;
+
+        let settings =
+            read_first(&root, &["settings.gradle.kts", "settings.gradle"])?.map(|(path, text)| {
+                ProjectFile {
+                    value: Settings::parse(&text),
+                    path,
+                }
+            });
+        let gradle_properties =
+            read_first(&root, &["gradle.properties"])?.map(|(path, text)| ProjectFile {
+                value: Properties::parse(&text),
+                path,
+            });
+        let wrapper_properties = read_first(&root, &["gradle/wrapper/gradle-wrapper.properties"])?
+            .map(|(path, text)| ProjectFile {
+                value: Properties::parse(&text),
+                path,
+            });
+        let catalog = match read_first(&root, &["gradle/libs.versions.toml"])? {
+            Some((path, text)) => Some(ProjectFile {
+                value: VersionCatalog::parse(&text).map_err(|source| LoadError::Catalog {
+                    path: path.clone(),
+                    source,
+                })?,
+                path,
+            }),
+            None => None,
+        };
+
+        let mut module_paths = vec![":".to_string()];
+        if let Some(s) = &settings {
+            module_paths.extend(s.value.includes.iter().cloned());
+        }
+        let mut modules = Vec::new();
+        for path in module_paths {
+            modules.push(load_module(
+                &root,
+                &path,
+                catalog.as_ref().map(|c| &c.value),
+            )?);
+        }
+
+        let ios_apps = find_ios_apps(&root);
+        let mut project = Project {
+            has_gradlew: root.join("gradlew").is_file(),
+            has_gradlew_bat: root.join("gradlew.bat").is_file(),
+            has_wrapper_jar: root.join(WRAPPER_JAR).is_file(),
+            root,
+            settings,
+            gradle_properties,
+            wrapper_properties,
+            catalog,
+            modules,
+            ios_apps,
+            shared_ui: SharedUi::default(),
+        };
+        project.shared_ui = detect_shared_ui(&project);
+        Ok(project)
+    }
+
+    pub fn module(&self, path: &str) -> Option<&Module> {
+        self.modules.iter().find(|m| m.path == path)
+    }
+
+    pub fn multiplatform_modules(&self) -> impl Iterator<Item = &Module> {
+        self.modules.iter().filter(|m| m.is_multiplatform())
+    }
+
+    pub fn is_multiplatform(&self) -> bool {
+        self.modules.iter().any(Module::is_multiplatform)
+    }
+
+    pub fn gradle_version(&self) -> Option<Version> {
+        gradle::wrapper_gradle_version(&self.wrapper_properties.as_ref()?.value)
+    }
+
+    /// Verze Kotlinu: z catalogu (plugin nebo `versions.kotlin`), jinak z build skriptů.
+    pub fn kotlin_version(&self) -> Option<Version> {
+        if let Some(c) = &self.catalog {
+            let c = &c.value;
+            for id in [KMP_PLUGIN, KOTLIN_ANDROID_PLUGIN, KOTLIN_JVM_PLUGIN] {
+                if let Some(v) = c.plugin_version_by_id(id) {
+                    return Some(v);
+                }
+            }
+            if let Some(v) = c.versions.get("kotlin").and_then(|v| Version::parse(v)) {
+                return Some(v);
+            }
+        }
+        let re = regex::Regex::new(
+            r#"(?:kotlin\(\s*"multiplatform"\s*\)|id\(\s*"org\.jetbrains\.kotlin\.(?:multiplatform|android|jvm)"\s*\))\s*version\s*"([^"]+)""#,
+        )
+        .expect("platný regex");
+        self.modules.iter().find_map(|m| {
+            let s = m.script.as_ref()?;
+            Version::parse(&re.captures(&s.code)?[1])
+        })
+    }
+
+    /// Verze pluginu podle ID z catalogu, jinak z `id("...") version "..."` v build skriptech.
+    pub fn plugin_version(&self, id: &str) -> Option<Version> {
+        if let Some(v) = self
+            .catalog
+            .as_ref()
+            .and_then(|c| c.value.plugin_version_by_id(id))
+        {
+            return Some(v);
+        }
+        let re = regex::Regex::new(&format!(
+            r#"id\(\s*"{}"\s*\)\s*version\s*"([^"]+)""#,
+            regex::escape(id)
+        ))
+        .ok()?;
+        self.modules.iter().find_map(|m| {
+            let s = m.script.as_ref()?;
+            Version::parse(&re.captures(&s.code)?[1])
+        })
+    }
+
+    pub fn agp_version(&self) -> Option<Version> {
+        self.plugin_version(ANDROID_APP_PLUGIN)
+            .or_else(|| self.plugin_version(ANDROID_LIB_PLUGIN))
+            .or_else(|| self.plugin_version(ANDROID_KMP_LIB_PLUGIN))
+    }
+
+    pub fn compose_mp_version(&self) -> Option<Version> {
+        self.plugin_version(COMPOSE_MP_PLUGIN)
+    }
+
+    /// Absolutní cesta k souboru v projektu.
+    pub fn abs(&self, rel: &Path) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    /// Načte textový soubor z projektu (relativní cesta). Chyby čtení vrací jako `None`.
+    pub fn read_to_string(&self, rel: &Path) -> Option<String> {
+        fs::read_to_string(self.abs(rel)).ok()
+    }
+}
+
+/// Na Windows vrací `canonicalize` cesty s prefixem `\\?\` (`\\?\D:\proj`), které
+/// v hláškách matou a některé nástroje je neumí. Prefix se odstraní, když to jde.
+pub fn simplify_path(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+fn read_first(root: &Path, names: &[&str]) -> Result<Option<(PathBuf, String)>, LoadError> {
+    for name in names {
+        let abs = root.join(name);
+        if abs.is_file() {
+            let text = fs::read_to_string(&abs).map_err(|source| LoadError::Io {
+                path: abs.clone(),
+                source,
+            })?;
+            return Ok(Some((PathBuf::from(name), text)));
+        }
+    }
+    Ok(None)
+}
+
+fn load_module(
+    root: &Path,
+    path: &str,
+    catalog: Option<&VersionCatalog>,
+) -> Result<Module, LoadError> {
+    let dir: PathBuf = path
+        .trim_start_matches(':')
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut build_file = None;
+    let mut script = None;
+    for (name, kts) in [("build.gradle.kts", true), ("build.gradle", false)] {
+        let rel = dir.join(name);
+        let abs = root.join(&rel);
+        if abs.is_file() {
+            let text = fs::read_to_string(&abs).map_err(|source| LoadError::Io {
+                path: abs.clone(),
+                source,
+            })?;
+            script = Some(BuildScript::parse(&text, kts));
+            build_file = Some(rel);
+            break;
+        }
+    }
+
+    let mut plugin_ids = Vec::new();
+    if let Some(s) = &script {
+        for p in s.plugins.iter().filter(|p| p.applied) {
+            let id = match (&p.id, &p.catalog_accessor) {
+                (Some(id), _) => Some(normalize_plugin_id(id)),
+                (None, Some(acc)) => catalog
+                    .and_then(|c| c.plugin_by_accessor(acc))
+                    .map(|(_, p)| p.id.clone()),
+                _ => None,
+            };
+            if let Some(id) = id {
+                if !plugin_ids.contains(&id) {
+                    plugin_ids.push(id);
+                }
+            }
+        }
+    }
+
+    let has = |id: &str| plugin_ids.iter().any(|p| p == id);
+    let kind = if has(KMP_PLUGIN) {
+        ModuleKind::Multiplatform
+    } else if has(ANDROID_APP_PLUGIN) {
+        ModuleKind::AndroidApp
+    } else if has(ANDROID_LIB_PLUGIN) {
+        ModuleKind::AndroidLibrary
+    } else if has(KOTLIN_JVM_PLUGIN) || has("java-library") || has("java") {
+        ModuleKind::Jvm
+    } else {
+        ModuleKind::Other
+    };
+
+    let source_sets = if path == ":" && kind == ModuleKind::Other {
+        BTreeMap::new()
+    } else {
+        find_source_sets(root, &dir)
+    };
+
+    Ok(Module {
+        path: path.to_string(),
+        dir,
+        build_file,
+        script,
+        plugin_ids,
+        kind,
+        source_sets,
+    })
+}
+
+/// Zkratky pluginů (`kotlin-android`, `com.android.application`) na plné ID.
+fn normalize_plugin_id(id: &str) -> String {
+    match id {
+        "kotlin-multiplatform" => KMP_PLUGIN.to_string(),
+        "kotlin-android" => KOTLIN_ANDROID_PLUGIN.to_string(),
+        "kotlin" | "kotlin-jvm" => KOTLIN_JVM_PLUGIN.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Složky, které se nikdy neprocházejí.
+const SKIP_DIRS: &[&str] = &[
+    "build",
+    ".gradle",
+    ".git",
+    ".idea",
+    "node_modules",
+    ".kotlin",
+    ".vitals",
+    "Pods",
+    "DerivedData",
+];
+
+fn find_source_sets(root: &Path, module_dir: &Path) -> BTreeMap<String, SourceSet> {
+    let mut out = BTreeMap::new();
+    let src = root.join(module_dir).join("src");
+    let Ok(entries) = fs::read_dir(&src) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let dir_rel = module_dir.join("src").join(&name);
+        let mut set = SourceSet {
+            name: name.clone(),
+            dir: dir_rel.clone(),
+            has_compose_resources: root.join(&dir_rel).join("composeResources").is_dir(),
+            ..Default::default()
+        };
+        walk_files(
+            root,
+            &dir_rel,
+            &mut |rel| match rel.extension().and_then(|e| e.to_str()) {
+                Some("kt") => set.kotlin_files.push(rel.to_path_buf()),
+                Some("java") => set.java_files.push(rel.to_path_buf()),
+                _ => {}
+            },
+        );
+        set.kotlin_files.sort();
+        set.java_files.sort();
+        out.insert(name, set);
+    }
+    out
+}
+
+/// Projde soubory pod `rel_dir` (relativně ke `root`) a vynechá build/cache složky.
+pub fn walk_files(root: &Path, rel_dir: &Path, f: &mut dyn FnMut(&Path)) {
+    let Ok(entries) = fs::read_dir(root.join(rel_dir)) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let rel = rel_dir.join(&name);
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            if SKIP_DIRS.iter().any(|s| name == *s) {
+                continue;
+            }
+            walk_files(root, &rel, f);
+        } else if ft.is_file() {
+            f(&rel);
+        }
+    }
+}
+
+fn find_ios_apps(root: &Path) -> Vec<IosApp> {
+    let mut apps = Vec::new();
+    let Ok(entries) = fs::read_dir(root) else {
+        return apps;
+    };
+    let mut dirs: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .collect();
+    dirs.sort_by_key(|e| e.file_name());
+    for entry in dirs {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
+            continue;
+        }
+        let rel = PathBuf::from(&name);
+        let xcodeproj = fs::read_dir(root.join(&rel)).ok().and_then(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .find(|n| n.ends_with(".xcodeproj"))
+                .map(|n| rel.join(n))
+        });
+        let looks_like_ios = xcodeproj.is_some() || name.eq_ignore_ascii_case("iosApp");
+        if !looks_like_ios {
+            continue;
+        }
+        let mut swift_files = Vec::new();
+        walk_files(root, &rel, &mut |p| {
+            if p.extension().is_some_and(|e| e == "swift") {
+                swift_files.push(p.to_path_buf());
+            }
+        });
+        apps.push(IosApp {
+            dir: rel,
+            xcodeproj,
+            swift_files,
+        });
+    }
+    apps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(
+            simplify_path(PathBuf::from(r"\\?\D:\Programing\proj")),
+            PathBuf::from(r"D:\Programing\proj")
+        );
+        assert_eq!(
+            simplify_path(PathBuf::from(r"\\?\UNC\server\share\proj")),
+            PathBuf::from(r"\\server\share\proj")
+        );
+        assert_eq!(
+            simplify_path(PathBuf::from("/home/me/proj")),
+            PathBuf::from("/home/me/proj")
+        );
+    }
+}
