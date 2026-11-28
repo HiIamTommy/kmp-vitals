@@ -62,6 +62,13 @@ static DIAG_OLD: LazyLock<Regex> =
 static DIAG_BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([ew]): (.*)$").unwrap());
 static FINISHED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^BUILD (SUCCESSFUL|FAILED)(?: in (.+))?$").unwrap());
+// xcodebuild: `** BUILD SUCCEEDED **`, `** BUILD FAILED **`
+static XCODE_FINISHED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\*\* (?:BUILD|TEST|ARCHIVE) (SUCCEEDED|FAILED) \*\*").unwrap());
+// clang/swiftc v xcodebuild: `/path/File.swift:12:5: error: message`
+static XCODE_DIAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^((?:/|[A-Za-z]:\\)[^:]+):(\d+):(\d+): (error|warning): (.*)$").unwrap()
+});
 
 #[derive(Debug, Default)]
 pub struct OutputParser {
@@ -115,6 +122,15 @@ impl OutputParser {
             self.summary.success = Some(success);
             self.summary.gradle_duration = duration.clone();
             return Some(Event::Finished { success, duration });
+        }
+
+        if let Some(c) = XCODE_FINISHED.captures(line) {
+            let success = &c[1] == "SUCCEEDED";
+            self.summary.success = Some(success);
+            return Some(Event::Finished {
+                success,
+                duration: None,
+            });
         }
 
         let diag = parse_diagnostic(line)?;
@@ -179,6 +195,19 @@ fn percent_decode(s: &str) -> String {
 }
 
 pub fn parse_diagnostic(line: &str) -> Option<Diagnostic> {
+    if let Some(c) = XCODE_DIAG.captures(line) {
+        return Some(Diagnostic {
+            severity: if &c[4] == "error" {
+                DiagnosticSeverity::Error
+            } else {
+                DiagnosticSeverity::Warning
+            },
+            file: Some(c[1].to_string()),
+            line: c[2].parse().ok(),
+            column: c[3].parse().ok(),
+            message: c[5].to_string(),
+        });
+    }
     if let Some(c) = DIAG_URI.captures(line) {
         return Some(Diagnostic {
             severity: severity(&c[1]),
@@ -212,6 +241,18 @@ pub fn parse_diagnostic(line: &str) -> Option<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_xcodebuild_output() {
+        let mut p = OutputParser::new();
+        p.feed("/Users/me/app/iosApp/ContentView.swift:2:8: error: no such module 'Shared'");
+        p.feed("** BUILD FAILED **");
+        let s = p.into_summary();
+        assert_eq!(s.success, Some(false));
+        assert_eq!(s.diagnostics.len(), 1);
+        assert_eq!(s.diagnostics[0].line, Some(2));
+        assert_eq!(s.diagnostics[0].message, "no such module 'Shared'");
+    }
 
     #[test]
     fn parses_gradle_output() {

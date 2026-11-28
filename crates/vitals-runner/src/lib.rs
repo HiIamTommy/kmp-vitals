@@ -5,11 +5,14 @@
 //! chybám (`known`).
 
 pub mod android;
+pub mod clean;
+pub mod daemons;
 pub mod gradle;
+pub mod ios;
 pub mod known;
 pub mod output;
 pub mod tasks;
 
-pub use gradle::{run_gradle, RunError, RunOutcome, Stream};
+pub use gradle::{run_gradle, run_logged, RunError, RunOutcome, Stream};
 pub use output::{BuildSummary, Diagnostic, DiagnosticSeverity, Event};
 pub use tasks::{plan_build, plan_run, plan_test, GradlePlan, PlanError, RunTarget, TestTarget};

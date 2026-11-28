@@ -106,13 +106,31 @@ pub fn run_gradle(
     root: &Path,
     args: &[String],
     label: &str,
-    mut on_line: impl FnMut(Stream, &str, Option<&Event>),
+    on_line: impl FnMut(Stream, &str, Option<&Event>),
 ) -> Result<RunOutcome, RunError> {
     let mut cmd = gradle_command(root, args)?;
     // Barevný/rich výstup by rozbil parsování; plain je stabilní.
     if !args.iter().any(|a| a.starts_with("--console")) {
         cmd.arg("--console=plain");
     }
+    run_logged(
+        root,
+        cmd,
+        &format!("gradlew {}", args.join(" ")),
+        label,
+        on_line,
+    )
+}
+
+/// Spustí libovolný příkaz (Gradle, xcodebuild) s průběžným parsováním výstupu
+/// a logem v `.vitals/logs/`. `display` je text příkazu do logu a chybových hlášek.
+pub fn run_logged(
+    root: &Path,
+    mut cmd: Command,
+    display: &str,
+    label: &str,
+    mut on_line: impl FnMut(Stream, &str, Option<&Event>),
+) -> Result<RunOutcome, RunError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -140,11 +158,16 @@ pub fn run_gradle(
         path: log_path.clone(),
         source,
     })?;
-    let _ = writeln!(log, "$ gradlew {}", args.join(" "));
+    let _ = writeln!(log, "$ {display}");
+    let program = display
+        .split_whitespace()
+        .next()
+        .unwrap_or("příkaz")
+        .to_string();
 
     let start = Instant::now();
     let mut child = cmd.spawn().map_err(|source| RunError::Spawn {
-        cmd: "gradlew".into(),
+        cmd: program.clone(),
         source,
     })?;
 
@@ -172,7 +195,7 @@ pub fn run_gradle(
         let _ = r.join();
     }
     let status = child.wait().map_err(|source| RunError::Spawn {
-        cmd: "gradlew".into(),
+        cmd: program,
         source,
     })?;
     let duration = start.elapsed();
