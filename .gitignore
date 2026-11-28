@@ -1,0 +1,19 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# IDE a editory
+.idea/
+.vscode/
+*.iml
+.fleet/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Lokální konfigurace a tajemství
+.env
+*.local.toml
