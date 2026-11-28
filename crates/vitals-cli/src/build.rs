@@ -146,6 +146,15 @@ pub fn run_and_report(root: &Path, args: &[String], label: &str, verbose: bool) 
     }
     print_outcome(root, &outcome, verbose);
     record_history(root, label, &outcome);
+    if outcome.success && outcome.missing_gradle_result() && !INTERRUPTED.load(Ordering::SeqCst) {
+        eprintln!(
+            "{} Gradle nevypsal výsledek buildu (řádek BUILD SUCCESSFUL), takže se nejspíš nic nespustilo. \
+Je {} opravdu Gradle wrapper? Testovací projekty ve fixtures/ mají jen falešný gradlew.",
+            style::yellow("Pozor:"),
+            if cfg!(windows) { "gradlew.bat" } else { "gradlew" }
+        );
+        return Ok(1);
+    }
     if INTERRUPTED.load(Ordering::SeqCst) {
         eprintln!("{}", style::yellow("Přerušeno (Ctrl+C)."));
         return Ok(130);
@@ -265,7 +274,12 @@ fn print_outcome(root: &Path, o: &RunOutcome, verbose: bool) {
         style::plural(ran, "task", "tasky", "tasků"),
         s.tasks_up_to_date
     );
-    if o.success {
+    if o.success && o.missing_gradle_result() {
+        eprintln!(
+            "{} za {secs:.1} s",
+            style::yellow("? gradlew skončil bez výsledku buildu")
+        );
+    } else if o.success {
         eprintln!("{} za {secs:.1} s ({tasks})", style::green("✓ Hotovo"));
     } else {
         let failed = if s.failed_tasks.is_empty() {

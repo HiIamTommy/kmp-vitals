@@ -12,6 +12,7 @@ use crate::gradle::{self, BuildScript, Properties, Settings, VersionCatalog};
 use crate::ui::{detect_shared_ui, SharedUi};
 use crate::version::Version;
 
+pub const WRAPPER_JAR: &str = "gradle/wrapper/gradle-wrapper.jar";
 pub const KMP_PLUGIN: &str = "org.jetbrains.kotlin.multiplatform";
 pub const ANDROID_APP_PLUGIN: &str = "com.android.application";
 pub const ANDROID_LIB_PLUGIN: &str = "com.android.library";
@@ -56,6 +57,8 @@ pub struct Project {
     pub catalog: Option<ProjectFile<VersionCatalog>>,
     pub has_gradlew: bool,
     pub has_gradlew_bat: bool,
+    /// `gradle/wrapper/gradle-wrapper.jar`, bez kterého gradlew nic nespustí.
+    pub has_wrapper_jar: bool,
     /// Kořenový build skript (`:`) je v seznamu modulů jako první.
     pub modules: Vec<Module>,
     /// Složky s Xcode projektem (typicky `iosApp`).
@@ -151,7 +154,7 @@ impl Module {
 impl Project {
     /// Najde kořen Gradle projektu (složku se `settings.gradle(.kts)`) od `start` nahoru.
     pub fn find_root(start: &Path) -> Option<PathBuf> {
-        let mut dir = start.canonicalize().ok()?;
+        let mut dir = simplify_path(start.canonicalize().ok()?);
         loop {
             if dir.join("settings.gradle.kts").is_file() || dir.join("settings.gradle").is_file() {
                 return Some(dir);
@@ -215,6 +218,7 @@ impl Project {
         let mut project = Project {
             has_gradlew: root.join("gradlew").is_file(),
             has_gradlew_bat: root.join("gradlew.bat").is_file(),
+            has_wrapper_jar: root.join(WRAPPER_JAR).is_file(),
             root,
             settings,
             gradle_properties,
@@ -306,6 +310,22 @@ impl Project {
     pub fn read_to_string(&self, rel: &Path) -> Option<String> {
         fs::read_to_string(self.abs(rel)).ok()
     }
+}
+
+/// Na Windows vrací `canonicalize` cesty s prefixem `\\?\` (`\\?\D:\proj`), které
+/// v hláškách matou a některé nástroje je neumí. Prefix se odstraní, když to jde.
+pub fn simplify_path(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 fn read_first(root: &Path, names: &[&str]) -> Result<Option<(PathBuf, String)>, LoadError> {
@@ -514,4 +534,25 @@ fn find_ios_apps(root: &Path) -> Vec<IosApp> {
         });
     }
     apps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(
+            simplify_path(PathBuf::from(r"\\?\D:\Programing\proj")),
+            PathBuf::from(r"D:\Programing\proj")
+        );
+        assert_eq!(
+            simplify_path(PathBuf::from(r"\\?\UNC\server\share\proj")),
+            PathBuf::from(r"\\server\share\proj")
+        );
+        assert_eq!(
+            simplify_path(PathBuf::from("/home/me/proj")),
+            PathBuf::from("/home/me/proj")
+        );
+    }
 }

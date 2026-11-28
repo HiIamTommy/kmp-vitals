@@ -220,6 +220,13 @@ fn gradle_wrapper(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
                 ),
         );
     }
+    if (p.has_gradlew || p.has_gradlew_bat) && !p.has_wrapper_jar {
+        out.push(
+            meta.finding("Chybí gradle/wrapper/gradle-wrapper.jar, skripty gradlew bez něj Gradle nespustí.")
+                .fix("Spusť `gradle wrapper` a commitni i gradle-wrapper.jar (zkontroluj, že ho .gitignore nevyřazuje přes `*.jar`).")
+                .at(crate::project::WRAPPER_JAR, None),
+        );
+    }
     if !p.has_gradlew && !p.has_gradlew_bat {
         out.push(
             meta.finding("V kořeni projektu chybí skripty gradlew a gradlew.bat.")

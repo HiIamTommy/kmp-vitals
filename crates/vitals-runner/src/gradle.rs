@@ -19,6 +19,8 @@ pub enum RunError {
         "v {0} chybí gradlew (na Windows gradlew.bat). Vytvoř wrapper příkazem `gradle wrapper`."
     )]
     NoWrapper(PathBuf),
+    #[error("gradlew v {0} není funkční Gradle wrapper: chybí gradle/wrapper/gradle-wrapper.jar. Spusť `gradle wrapper` a jar commitni.")]
+    NoWrapperJar(PathBuf),
     #[error("nejde spustit {cmd}: {source}")]
     Spawn { cmd: String, source: std::io::Error },
     #[error("nejde zapsat log {path}: {source}")]
@@ -38,6 +40,14 @@ pub struct RunOutcome {
     pub summary: BuildSummary,
     /// Rady k známým chybám nalezeným ve výstupu.
     pub hints: Vec<Finding>,
+}
+
+impl RunOutcome {
+    /// Proces skončil bez chyby, ale Gradle nevypsal `BUILD SUCCESSFUL`/`BUILD FAILED`.
+    /// Typicky to znamená, že `gradlew` není skutečný Gradle wrapper.
+    pub fn missing_gradle_result(&self) -> bool {
+        self.summary.success.is_none()
+    }
 }
 
 /// Odkud řádek přišel.
@@ -61,6 +71,9 @@ pub fn wrapper_path(root: &Path) -> Option<PathBuf> {
 /// Sestaví příkaz pro wrapper. Na Unixu jde přes `sh`, takže nevadí chybějící `chmod +x`.
 pub fn gradle_command(root: &Path, args: &[String]) -> Result<Command, RunError> {
     let wrapper = wrapper_path(root).ok_or_else(|| RunError::NoWrapper(root.to_path_buf()))?;
+    if !root.join(vitals_core::project::WRAPPER_JAR).is_file() {
+        return Err(RunError::NoWrapperJar(root.to_path_buf()));
+    }
     let mut cmd = if cfg!(windows) {
         Command::new(&wrapper)
     } else {
@@ -212,6 +225,8 @@ mod tests {
     #[test]
     fn runs_fake_wrapper_and_collects_hints() {
         let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("gradle/wrapper")).unwrap();
+        fs::write(dir.path().join("gradle/wrapper/gradle-wrapper.jar"), "").unwrap();
         fs::write(
             dir.path().join("gradlew"),
             "#!/bin/sh\necho \"> Task :app:compileKotlin\"\necho \"e: file:///p/A.kt:1:2 Boom\" >&2\necho 'java.lang.OutOfMemoryError: Java heap space' >&2\necho 'BUILD FAILED in 1s'\necho \"args: $*\"\nexit 1\n",
@@ -242,5 +257,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = run_gradle(dir.path(), &[], "x", |_, _, _| {}).unwrap_err();
         assert!(matches!(err, RunError::NoWrapper(_)));
+    }
+
+    #[test]
+    fn wrapper_without_jar_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("gradlew"), "#!/bin/sh\necho hi\n").unwrap();
+        let err = run_gradle(dir.path(), &[], "x", |_, _, _| {}).unwrap_err();
+        assert!(matches!(err, RunError::NoWrapperJar(_)), "{err}");
+    }
+
+    #[test]
+    fn script_that_is_not_gradle() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("gradle/wrapper")).unwrap();
+        fs::write(dir.path().join("gradle/wrapper/gradle-wrapper.jar"), "").unwrap();
+        fs::write(dir.path().join("gradlew"), "#!/bin/sh\necho stub\n").unwrap();
+        let out = run_gradle(dir.path(), &[], "x", |_, _, _| {}).unwrap();
+        assert!(out.success);
+        assert!(out.missing_gradle_result());
     }
 }
