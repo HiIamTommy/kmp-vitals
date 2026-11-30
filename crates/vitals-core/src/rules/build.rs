@@ -29,6 +29,7 @@ const fn meta(
         why,
         docs,
         fast: true,
+        kmp_only: false,
     }
 }
 
@@ -91,7 +92,8 @@ pub fn rules() -> Vec<Box<dyn Rule>> {
                 "Compose Multiplatform nepodporuje tuto verzi Kotlinu",
                 "Compose Multiplatform starší než 1.6.10 neumí Kotlin 2.0 a nový Compose compiler plugin.",
                 Some("https://www.jetbrains.com/help/kotlin-multiplatform-dev/compose-compatibility-and-versioning.html"),
-            ),
+            )
+            .kmp_only(),
             check: compose_mp_vs_kotlin,
         },
         FnRule {
@@ -111,7 +113,8 @@ pub fn rules() -> Vec<Box<dyn Rule>> {
                 "Zastaralý target android()",
                 "Target android() byl přejmenován na androidTarget() a v Kotlinu 2.x už nefunguje.",
                 Some("https://kotlinlang.org/docs/multiplatform-compatibility-guide.html"),
-            ),
+            )
+            .kmp_only(),
             check: old_android_target,
         },
         FnRule {
@@ -121,7 +124,8 @@ pub fn rules() -> Vec<Box<dyn Rule>> {
                 "Ručně skládaná hierarchie source setů",
                 "Od Kotlinu 1.9.20 vytváří default hierarchy template source sety iosMain, appleMain, nativeMain sám. Ruční dependsOn je zbytečný kód a snadno se rozejde s targety.",
                 Some("https://kotlinlang.org/docs/multiplatform-hierarchy.html"),
-            ),
+            )
+            .kmp_only(),
             check: manual_hierarchy,
         },
         FnRule {
@@ -131,7 +135,8 @@ pub fn rules() -> Vec<Box<dyn Rule>> {
                 "Chybí target iosSimulatorArm64",
                 "Bez iosSimulatorArm64 nejde aplikace spustit v simulátoru na Macu s Apple Silicon.",
                 Some("https://kotlinlang.org/docs/multiplatform-dsl-reference.html#targets"),
-            ),
+            )
+            .kmp_only(),
             check: missing_simulator_arm64,
         },
         FnRule {

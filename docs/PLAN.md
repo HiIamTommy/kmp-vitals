@@ -153,6 +153,67 @@ Vitals **nenahrazuje Gradle**. Kotlin compiler, KMP plugin a AGP běží jen uvn
 
 Před `run`, `test` a `build` Vitals spustí jen rychlá pravidla (statické soubory bez spouštění Gradle, do zhruba 200 ms). Problémy, které by build stejně shodily, ukáže hned i s radou, jak je opravit. Například nekompatibilní verze nebo chybějící Xcode na iOS buildu. Ostatní nálezy jen připomene jedním řádkem. Kontrola se vypíná přes `--no-check`.
 
+## Typy projektů
+
+Vitals vzniklo pro KMP, ale velká část funkcí (kontroly Gradle, `run`, `test`, `lint`, daemony, cache) dává smysl i v projektu, který je jen pro jednu platformu. Proto si Vitals při načtení projektu nejdřív zjistí jeho **typ** a podle něj vybere pravidla a příkazy.
+
+| Typ | Jak se pozná | Backend | Stav |
+| --- | --- | --- | --- |
+| Kotlin Multiplatform | aspoň jeden modul s `org.jetbrains.kotlin.multiplatform` | Gradle | hotové |
+| Čistý Android | Android moduly (`com.android.application`/`library`), žádný KMP modul | Gradle | hotové |
+| Jiný Gradle projekt | Gradle bez Androidu i KMP (JVM knihovna, backend) | Gradle | jen obecné Gradle kontroly |
+| Čistý iOS | žádný `settings.gradle(.kts)`, ale `.xcodeproj`, `.xcworkspace` nebo `Package.swift` | Xcode (`xcodebuild`, SPM, CocoaPods) | návrh níže, zatím jen srozumitelná chyba |
+
+Typ je v reportu (`Typ projektu: čistý Android`) i v `--json` (`project.kind`: `multiplatform`, `android`, `gradle`).
+
+### Čistý Android
+
+Je to pořád Gradle, takže runner, známé chyby, `daemons` a `clean` fungují beze změny. Rozdíly:
+
+- **Pravidla:** každé pravidlo má příznak `kmp_only`. Pravidla jen pro KMP (targety, hierarchie source setů, Compose Multiplatform, všechna pravidla `deps` o sdíleném kódu) se v čistém Androidu nespouští a jejich oblast se nehodnotí, takže skóre nezkreslují. `vitals rules` je označí „(jen KMP)“. Obecná pravidla (wrapper, verze Gradle/AGP/Kotlinu, Compose compiler plugin pro Jetpack Compose, `kotlinOptions`, paměť a cache Gradle, catalog, prázdné source sety) běží dál.
+- **Sdílené UI:** řádek „Sdílené UI“ se nevypisuje. Jetpack Compose v Android modulu je normální Android UI, ne sdílené.
+- **`vitals test`:** bez argumentu spustí `testDebugUnitTest` ve všech Android modulech (a `test` v JVM modulech), `vitals test all` spustí `test` (unit testy všech variant). `vitals test ios` řekne, že projekt nemá iOS část.
+- **`vitals run android`:** stejné jako u KMP (`installDebug` + spuštění přes `adb`). `run ios`, `run desktop` a `run web` vrátí srozumitelnou chybu.
+- **`vitals lint`:** bez argumentu Android Lint + Kotlin lintery (detekt, ktlint, Spotless), bez hlášky o SwiftLintu. `vitals lint ios` jen oznámí, že projekt nemá iOS část.
+- **Další pravidla pro Android** (později): `targetSdk` pod požadavkem Google Play, `minSdk` vs. použité API, `android.nonTransitiveRClass`, R8/minifikace v release, `kapt` místo KSP, zastaralé `buildscript {}` místo `plugins {}`. Platí pro KMP i čistý Android, protože KMP projekt má Android část taky.
+
+### Čistý iOS (návrh)
+
+Tady chybí Gradle, takže jde o **druhý backend** vedle Gradle. Model projektu, report, skóre, `vitals.toml` a výstup zůstávají stejné, mění se zdroj dat a nástroje, které Vitals spouští.
+
+**Detekce a model.** Kořen je složka s `.xcworkspace` (CocoaPods ho vyžaduje, má přednost), `.xcodeproj` nebo `Package.swift`. `Project` dostane variantu backendu (`Gradle` / `Xcode`), Gradle části (`settings`, `modules`, wrapper) budou u iOS prázdné. Z Xcode projektu se čte:
+
+- `project.pbxproj` (textový formát, parsuje se přímo): targety, build konfigurace, build fáze, nastavení jako `IPHONEOS_DEPLOYMENT_TARGET`, `SWIFT_VERSION`, `ENABLE_USER_SCRIPT_SANDBOXING`, `SWIFT_STRICT_CONCURRENCY`,
+- schémata z `xcshareddata/xcschemes`,
+- závislosti: `Package.resolved` (SPM), `Podfile` a `Podfile.lock` (CocoaPods), `Cartfile` (Carthage),
+- na macOS přesněji přes `xcodebuild -list -json` a `xcodebuild -showBuildSettings -json`.
+
+**Příkazy.**
+
+| Vitals | Co spustí |
+| --- | --- |
+| `vitals run ios` | stávající `xcodebuild` + `simctl` (už je hotové pro KMP, jen bez Gradle kroku) |
+| `vitals test` / `test ios` | `xcodebuild test -destination 'platform=iOS Simulator,…'`, výsledky z `.xcresult` přes `xcrun xcresulttool` |
+| `vitals build [--release]` | `xcodebuild build` pro simulátor, s `--release` `archive` bez podepsání |
+| `vitals lint` / `lint ios` | SwiftLint (už hotové), volitelně SwiftFormat `--lint` |
+| `vitals clean` | úrovně: `DerivedData` projektu, celé `~/Library/Developer/Xcode/DerivedData`, cache SPM, `Pods/` |
+| `vitals daemons` | u iOS nedává smysl, oznámí to |
+
+Runner už umí spustit libovolný proces s logem (`Job::Process`), takže stačí parser výstupu `xcodebuild` (řádky `error:`/`warning:` se souborem a řádkem, souhrn `** BUILD FAILED **`) a databáze známých chyb pro Xcode: chybějící simulátor runtime, nepodepsaný target, `Sandbox: rsync deny`, nesoulad verzí balíčků v `Package.resolved`, chybějící `pod install`, Xcode command line tools.
+
+**Pravidla (oblast `ios`, platí i pro iOS část KMP projektu):**
+
+- deployment target příliš nízký nebo rozdílný mezi targety,
+- `ENABLE_USER_SCRIPT_SANDBOXING` zapnutý s build fází, která zapisuje mimo sandbox,
+- `Package.resolved` není v gitu, nebo SPM závislost bez pevné verze (`branch:`),
+- `Podfile.lock` neodpovídá `Podfile`, CocoaPods vedle SPM pro stejnou knihovnu,
+- zastaralá verze Swiftu, vypnutá kontrola concurrency u nového projektu,
+- chybějící testovací target nebo schéma, které testy nespouští.
+
+**Platformy.** Statické kontroly (`pbxproj`, `Package.resolved`, `Podfile.lock`) běží i na Windows. `run`, `test`, `build` a přesné build settings jen na macOS, stejně jako dnes `run ios`.
+
+**Postup.** (1) detekce a model ze statických souborů + `vitals check` s prvními pravidly `ios`, (2) `build` a `test` přes `xcodebuild` s parserem výstupu a známými chybami, (3) `clean` pro DerivedData a SPM. Pravidla z kroku 1 se rovnou použijí i pro `iosApp` v KMP projektech, takže práce se neztratí.
+
 ## Přehled (`vitals status`)
 
 Jedna obrazovka se skóre zdraví celého projektu a jednotlivých oblastí, počtem nálezů podle závažnosti, stavem sdíleného UI a dobou posledních buildů. Výsledky každého běhu se ukládají do `.vitals/history/`, takže jde ukázat i trend v čase. V GUI se to hodí nejvíc, protože jsou to přesně ta čísla, která chce vidět manažer.
@@ -207,3 +268,4 @@ Potom `why-slow`, `ios`, `tests`, SARIF, baseline, `status` s historií a nakone
 - [ ] Jak se shared modul v tvých projektech distribuuje do iOS: SPM, CocoaPods, nebo přímo framework v Xcode? Podle toho se začne s pravidly v oblasti `ios`.
 - [ ] Které problémy v KMP projektech tě dnes trápí nejvíc? Ty budou mezi prvními pravidly.
 - [ ] Poběží Vitals i v CI (GitHub Actions)? Pokud ano, SARIF a baseline se posunou dopředu.
+- [x] Má Vitals umět i čisté Android a iOS projekty? Ano (30. 11. 2026). Čistý Android je hotový, čistý iOS je navržený jako druhý backend (část Typy projektů).

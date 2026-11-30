@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::finding::{Area, Finding, Severity};
-use crate::project::{ModuleKind, Project};
+use crate::project::{ModuleKind, Project, ProjectKind};
 use crate::rules::Rule;
 use crate::ui::SharedUi;
 
@@ -33,6 +33,7 @@ pub struct Report {
 pub struct ProjectSummary {
     pub root: String,
     pub name: Option<String>,
+    pub kind: ProjectKind,
     pub kotlin: Option<String>,
     pub gradle: Option<String>,
     pub agp: Option<String>,
@@ -79,6 +80,7 @@ impl Report {
             .iter()
             .filter(|r| opts.areas.is_empty() || opts.areas.contains(&r.meta().area))
             .filter(|r| !opts.fast_only || r.meta().fast)
+            .filter(|r| r.meta().applies_to(project))
             .filter(|r| !config.is_disabled(r.meta().id))
             .collect();
 
@@ -150,6 +152,7 @@ fn summarize(p: &Project) -> ProjectSummary {
             .settings
             .as_ref()
             .and_then(|s| s.value.root_project_name.clone()),
+        kind: p.kind,
         kotlin: p.kotlin_version().map(|v| v.to_string()),
         gradle: p.gradle_version().map(|v| v.to_string()),
         agp: p.agp_version().map(|v| v.to_string()),

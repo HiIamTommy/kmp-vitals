@@ -2,7 +2,7 @@
 //! podle modelu projektu.
 
 use vitals_core::project::{ANDROID_APP_PLUGIN, COMPOSE_MP_PLUGIN};
-use vitals_core::{Config, Module, Project};
+use vitals_core::{Config, Module, ModuleKind, Project};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PlanError {
@@ -190,7 +190,16 @@ fn test_modules<'a>(
         };
         return project.module(&path).into_iter().collect();
     }
-    project.multiplatform_modules().collect()
+    if project.is_multiplatform() {
+        project.multiplatform_modules().collect()
+    } else {
+        // Čistý Android (nebo jiný Gradle projekt): unit testy Android a JVM modulů.
+        project
+            .modules
+            .iter()
+            .filter(|m| m.is_android() || m.kind == ModuleKind::Jvm)
+            .collect()
+    }
 }
 
 pub fn plan_test(
@@ -208,39 +217,50 @@ pub fn plan_test(
         let kinds = target_kinds(m);
         let names = targets(m);
         let has_android = kinds.contains(&"androidTarget") || kinds.contains(&"android");
-        let chosen: Option<String> = match target {
-            TestTarget::All => Some(
-                if m.is_multiplatform() {
-                    "allTests"
-                } else {
-                    "test"
-                }
-                .into(),
-            ),
-            TestTarget::Android => has_android
-                .then(|| "testDebugUnitTest".to_string())
-                .or_else(|| (!m.is_multiplatform()).then(|| "testDebugUnitTest".into())),
-            TestTarget::Ios => kinds
-                .contains(&"iosSimulatorArm64")
-                .then(|| "iosSimulatorArm64Test".to_string())
-                .or_else(|| kinds.contains(&"iosX64").then(|| "iosX64Test".to_string())),
-            TestTarget::Default => {
-                if let Some(pos) = kinds.iter().position(|k| *k == "jvm") {
-                    Some(format!("{}Test", names[pos]))
-                } else if has_android {
-                    Some("testDebugUnitTest".into())
-                } else if m.is_multiplatform() {
-                    Some("allTests".into())
-                } else {
-                    None
+        let chosen: Option<String> = if m.is_multiplatform() {
+            match target {
+                TestTarget::All => Some("allTests".into()),
+                TestTarget::Android => has_android.then(|| "testDebugUnitTest".to_string()),
+                TestTarget::Ios => kinds
+                    .contains(&"iosSimulatorArm64")
+                    .then(|| "iosSimulatorArm64Test".to_string())
+                    .or_else(|| kinds.contains(&"iosX64").then(|| "iosX64Test".to_string())),
+                TestTarget::Default => {
+                    if let Some(pos) = kinds.iter().position(|k| *k == "jvm") {
+                        Some(format!("{}Test", names[pos]))
+                    } else if has_android {
+                        Some("testDebugUnitTest".into())
+                    } else {
+                        Some("allTests".into())
+                    }
                 }
             }
+        } else if m.is_android() {
+            // Android modul bez KMP: `test` spustí unit testy všech variant.
+            match target {
+                TestTarget::All => Some("test".into()),
+                TestTarget::Android | TestTarget::Default => Some("testDebugUnitTest".into()),
+                TestTarget::Ios => None,
+            }
+        } else if m.kind == ModuleKind::Jvm {
+            match target {
+                TestTarget::All | TestTarget::Default => Some("test".into()),
+                TestTarget::Android | TestTarget::Ios => None,
+            }
+        } else {
+            None
         };
         if let Some(t) = chosen {
             tasks.push(task(m, &t));
         }
     }
     if tasks.is_empty() {
+        if target == TestTarget::Ios && !project.has_ios() {
+            return Err(PlanError::Unsupported(format!(
+                "projekt ({}) nemá iOS část, testy pro iOS tu nejsou",
+                project.kind.label()
+            )));
+        }
         let what = match target {
             TestTarget::Android => "Android",
             TestTarget::Ios => "iOS simulátor",
@@ -337,6 +357,45 @@ mod tests {
             plan_test(&p, &c, TestTarget::Ios, None).unwrap().tasks,
             [":composeApp:iosSimulatorArm64Test"]
         );
+    }
+
+    #[test]
+    fn android_only_project() {
+        let p = fixture("android-only");
+        let c = Config::default();
+        let plan = plan_run(&p, &c, RunTarget::Android, None, false).unwrap();
+        assert_eq!(plan.tasks, [":app:installDebug"]);
+        assert_eq!(
+            plan.launch_android.as_deref(),
+            Some("com.example.androidonly")
+        );
+
+        assert_eq!(
+            plan_test(&p, &c, TestTarget::Default, None).unwrap().tasks,
+            [":app:testDebugUnitTest", ":core:testDebugUnitTest"]
+        );
+        assert_eq!(
+            plan_test(&p, &c, TestTarget::Android, None).unwrap().tasks,
+            [":app:testDebugUnitTest", ":core:testDebugUnitTest"]
+        );
+        assert_eq!(
+            plan_test(&p, &c, TestTarget::All, None).unwrap().tasks,
+            [":app:test", ":core:test"]
+        );
+        assert_eq!(
+            plan_test(&p, &c, TestTarget::Default, Some("core"))
+                .unwrap()
+                .tasks,
+            [":core:testDebugUnitTest"]
+        );
+        match plan_test(&p, &c, TestTarget::Ios, None) {
+            Err(PlanError::Unsupported(msg)) => assert!(msg.contains("nemá iOS část"), "{msg}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            plan_run(&p, &c, RunTarget::Desktop, None, false),
+            Err(PlanError::Unsupported(_))
+        ));
     }
 
     #[test]

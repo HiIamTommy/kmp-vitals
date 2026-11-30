@@ -66,6 +66,48 @@ fn not_a_gradle_project() {
     assert!(err.contains("settings.gradle"), "{err}");
 }
 
+#[test]
+fn check_android_only_project() {
+    let p = fixture("android-only");
+    let (code, out, _) = vitals(&["-C", p.to_str().unwrap(), "check"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Typ projektu: čistý Android"), "{out}");
+    assert!(!out.contains("Sdílené UI"), "{out}");
+    assert!(out.contains("Skóre zdraví: 100/100"), "{out}");
+}
+
+#[test]
+fn ios_only_project_is_explained() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("App.xcodeproj")).unwrap();
+    let (code, _, err) = vitals(&["-C", dir.path().to_str().unwrap(), "check"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("čistý iOS projekt"), "{err}");
+}
+
+#[test]
+fn run_ios_in_android_only_project() {
+    let p = fixture("android-only");
+    let (code, _, err) = vitals(&["-C", p.to_str().unwrap(), "run", "ios"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("nemá iOS část"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_command_in_android_only_project() {
+    let dir = project_with_fake_gradle(
+        "android-only",
+        "echo \"args: $*\"\necho 'BUILD SUCCESSFUL in 1s'",
+    );
+    let (code, out, err) = vitals(&["-C", dir.path().to_str().unwrap(), "test", "--verbose"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("args: :app:testDebugUnitTest :core:testDebugUnitTest --console=plain"),
+        "{out}"
+    );
+}
+
 /// Kopie testovacího projektu s falešným gradlew, který jen vypíše argumenty.
 #[cfg(unix)]
 fn project_with_fake_gradle(name: &str, script_body: &str) -> tempfile::TempDir {

@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use vitals_core::{Area, Severity};
 
-/// Vitals: kontrola zdraví a jednodušší build Kotlin Multiplatform projektů.
+/// Vitals: kontrola zdraví a jednodušší build Kotlin Multiplatform a Android projektů.
 #[derive(Parser)]
 #[command(name = "vitals", version, about)]
 struct Cli {
@@ -67,7 +67,8 @@ enum Command {
         #[command(flatten)]
         exec: ExecArgs,
     },
-    /// Spustí testy. Bez argumentu rychlé testy commonTest na JVM.
+    /// Spustí testy. Bez argumentu rychlé testy commonTest na JVM, v čistém Android projektu
+    /// unit testy (testDebugUnitTest).
     Test {
         #[arg(value_enum)]
         target: Option<TestTargetArg>,

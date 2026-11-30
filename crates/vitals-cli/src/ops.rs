@@ -220,10 +220,16 @@ pub struct IosArgs<'a> {
 
 /// `vitals run ios`: xcodebuild pro simulátor, instalace a spuštění.
 pub fn run_ios(path: &Path, args: IosArgs) -> Result<i32> {
+    let (project, config) = build::load(path)?;
+    if !project.has_ios() {
+        bail!(
+            "projekt ({}) nemá iOS část, `vitals run ios` tu nemá co spustit",
+            project.kind.label()
+        );
+    }
     if !cfg!(target_os = "macos") {
         bail!("`vitals run ios` funguje jen na macOS (potřebuje Xcode a simulátor)");
     }
-    let (project, config) = build::load(path)?;
     if !args.no_check {
         build::quick_check(&project, &config);
     }
