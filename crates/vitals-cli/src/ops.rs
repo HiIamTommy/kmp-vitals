@@ -1,0 +1,270 @@
+//! `vitals daemons`, `vitals clean` a `vitals run ios`.
+
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::Path;
+
+use anyhow::{bail, Result};
+use vitals_core::Project;
+use vitals_runner::clean::{self, human_size, CleanLevel};
+use vitals_runner::daemons::{self, Daemon};
+use vitals_runner::ios;
+
+use crate::build::{self, Job};
+use crate::style;
+
+fn mb(v: Option<u64>) -> String {
+    v.map(|m| {
+        if m >= 1024 {
+            format!("{:.1} GB", m as f64 / 1024.0)
+        } else {
+            format!("{m} MB")
+        }
+    })
+    .unwrap_or_else(|| "?".into())
+}
+
+fn print_daemons(list: &[Daemon]) {
+    if list.is_empty() {
+        println!("Neběží žádný Gradle ani Kotlin daemon.");
+        return;
+    }
+    println!(
+        "{}",
+        style::bold(&format!(
+            "{:<8} {:<7} {:<12} {:>9} {:>9}",
+            "PID", "Daemon", "Verze", "Paměť", "Max halda"
+        ))
+    );
+    for d in list {
+        println!(
+            "{:<8} {:<7} {:<12} {:>9} {:>9}",
+            d.pid,
+            d.kind.label(),
+            d.version.as_deref().unwrap_or("?"),
+            mb(d.memory_mb),
+            mb(d.max_heap_mb)
+        );
+    }
+    let total: u64 = list.iter().filter_map(|d| d.memory_mb).sum();
+    println!();
+    println!("Celkem {} paměti.", mb(Some(total)));
+}
+
+/// `vitals daemons [stop [--all]]`.
+pub fn daemons(path: &Path, stop: bool, all: bool, json: bool) -> Result<i32> {
+    let list = daemons::list_daemons().map_err(anyhow::Error::msg)?;
+    if !stop {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&list)?);
+        } else {
+            print_daemons(&list);
+            if !list.is_empty() {
+                println!(
+                    "{}",
+                    style::dim("`vitals daemons stop` je zastaví přes gradlew --stop, `--all` ukončí i daemony jiných verzí.")
+                );
+            }
+        }
+        return Ok(0);
+    }
+
+    let mut failed = 0;
+    if let Some(root) = Project::find_root(path) {
+        match daemons::gradle_stop(&root) {
+            Ok(true) => eprintln!("{} gradlew --stop", style::green("✓")),
+            Ok(false) => eprintln!("{} gradlew --stop skončil chybou", style::yellow("!")),
+            Err(e) => eprintln!("{} {e}", style::yellow("!")),
+        }
+    } else if !all {
+        bail!("tady není Gradle projekt, takže gradlew --stop nejde spustit. Použij `vitals daemons stop --all`.");
+    }
+    if all {
+        // Seznam znovu, gradlew --stop už část daemonů ukončil.
+        let remaining = daemons::list_daemons().map_err(anyhow::Error::msg)?;
+        for d in remaining {
+            match daemons::kill(d.pid) {
+                Ok(()) => eprintln!(
+                    "{} ukončen {} daemon {} (PID {})",
+                    style::green("✓"),
+                    d.kind.label(),
+                    d.version.as_deref().unwrap_or(""),
+                    d.pid
+                ),
+                Err(e) => {
+                    failed += 1;
+                    eprintln!("{} {e}", style::red("✗"));
+                }
+            }
+        }
+    }
+    let left = daemons::list_daemons().map_err(anyhow::Error::msg)?;
+    if left.is_empty() {
+        eprintln!("Neběží žádný daemon.");
+    } else {
+        eprintln!(
+            "Stále běží {} (jiné verze Gradle nebo Kotlin daemony, ty skončí samy po nečinnosti). `--all` je ukončí.",
+            style::plural(left.len(), "daemon", "daemony", "daemonů")
+        );
+    }
+    Ok(if failed > 0 { 1 } else { 0 })
+}
+
+fn confirm(question: &str) -> bool {
+    eprint!("{question} [a/N] ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(
+        line.trim().to_lowercase().as_str(),
+        "a" | "ano" | "y" | "yes"
+    )
+}
+
+/// `vitals clean [úroveň] [--yes]`.
+pub fn clean(
+    path: &Path,
+    level: Option<CleanLevel>,
+    yes: bool,
+    json: bool,
+    verbose: bool,
+) -> Result<i32> {
+    let project = Project::load(path)?;
+    let Some(level) = level else {
+        let targets: Vec<_> = CleanLevel::ALL
+            .iter()
+            .map(|l| clean::plan(&project, *l))
+            .collect();
+        if json {
+            println!("{}", serde_json::to_string_pretty(&targets)?);
+            return Ok(0);
+        }
+        println!(
+            "{}",
+            style::bold("Úrovně úklidu (nic se nemaže, vyber jednu: `vitals clean <úroveň>`):")
+        );
+        println!();
+        for t in &targets {
+            println!(
+                "  {:<13} {:>8}  {}",
+                style::bold(t.level.name()),
+                human_size(t.bytes),
+                t.level.description()
+            );
+            println!(
+                "  {:<13} {:>8}  {} {}",
+                "",
+                "",
+                style::dim("Cena:"),
+                style::dim(t.level.cost())
+            );
+        }
+        return Ok(0);
+    };
+
+    if level == CleanLevel::Project {
+        build::install_ctrlc();
+        return build::run_and_report(&project.root, &["clean".to_string()], "clean", verbose);
+    }
+
+    let target = clean::plan(&project, level);
+    if target.paths.is_empty() {
+        println!("Není co mazat.");
+        return Ok(0);
+    }
+    println!(
+        "{} uvolní {}:",
+        style::bold(level.name()),
+        human_size(target.bytes)
+    );
+    for p in &target.paths {
+        println!("  {}", p.display());
+    }
+    println!("{} {}", style::dim("Cena:"), level.cost());
+    if matches!(level, CleanLevel::GradleCache | CleanLevel::Konan) {
+        let running = daemons::list_daemons().unwrap_or_default();
+        if !running.is_empty() {
+            println!(
+                "{} běží {}, které můžou soubory držet. Doporučuju nejdřív `vitals daemons stop --all`.",
+                style::yellow("Pozor:"),
+                style::plural(running.len(), "daemon", "daemony", "daemonů")
+            );
+        }
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            bail!("mazání potvrď přepínačem --yes");
+        }
+        if !confirm("Smazat?") {
+            println!("Nic jsem nesmazal.");
+            return Ok(0);
+        }
+    }
+    clean::delete(&target).map_err(anyhow::Error::msg)?;
+    println!(
+        "{} Uvolněno {}.",
+        style::green("✓"),
+        human_size(target.bytes)
+    );
+    Ok(0)
+}
+
+pub struct IosArgs<'a> {
+    pub scheme: Option<&'a str>,
+    pub simulator: Option<&'a str>,
+    pub release: bool,
+    pub verbose: bool,
+    pub no_check: bool,
+}
+
+/// `vitals run ios`: xcodebuild pro simulátor, instalace a spuštění.
+pub fn run_ios(path: &Path, args: IosArgs) -> Result<i32> {
+    if !cfg!(target_os = "macos") {
+        bail!("`vitals run ios` funguje jen na macOS (potřebuje Xcode a simulátor)");
+    }
+    let (project, config) = build::load(path)?;
+    if !args.no_check {
+        build::quick_check(&project, &config);
+    }
+    let plan =
+        ios::plan_ios(&project, &config, args.scheme, args.release).map_err(anyhow::Error::msg)?;
+    let sims = ios::list_simulators().map_err(anyhow::Error::msg)?;
+    let wanted = args.simulator.or(config.run.ios_simulator.as_deref());
+    let sim = ios::choose_simulator(&sims, wanted).map_err(anyhow::Error::msg)?;
+    eprintln!(
+        "{} {} ({})",
+        style::dim("Simulátor:"),
+        sim.name,
+        sim.runtime.replace('-', ".").replacen('.', " ", 1)
+    );
+    ios::boot(&sim).map_err(anyhow::Error::msg)?;
+
+    let xc_args = plan.xcodebuild_args(&sim);
+    let mut cmd = std::process::Command::new("xcodebuild");
+    cmd.args(&xc_args).current_dir(&project.root);
+    build::install_ctrlc();
+    let code = build::run_job(
+        &project.root,
+        Job::Process {
+            cmd: Box::new(cmd),
+            display: format!("xcodebuild {}", xc_args.join(" ")),
+        },
+        "run-ios",
+        args.verbose,
+    )?;
+    if code != 0 {
+        return Ok(code);
+    }
+
+    let app = ios::find_app(&plan.products_dir(&project.root)).map_err(anyhow::Error::msg)?;
+    let bundle = ios::bundle_id(&app).map_err(anyhow::Error::msg)?;
+    eprintln!("{} {bundle}", style::dim("Spouštím"));
+    ios::install_and_launch(&sim, &app, &bundle).map_err(anyhow::Error::msg)?;
+    eprintln!(
+        "{} Aplikace běží v simulátoru {}.",
+        style::green("✓"),
+        sim.name
+    );
+    Ok(0)
+}

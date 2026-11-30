@@ -1,5 +1,6 @@
 mod build;
 mod check;
+mod ops;
 mod style;
 
 use std::path::PathBuf;
@@ -46,7 +47,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Sestaví a spustí aplikaci (android, desktop, web; ios přijde v další verzi).
+    /// Sestaví a spustí aplikaci (android, ios, desktop, web).
     Run {
         #[arg(value_enum)]
         target: RunTargetArg,
@@ -56,6 +57,12 @@ enum Command {
         /// Release varianta.
         #[arg(long)]
         release: bool,
+        /// iOS: simulátor (název nebo UDID). Výchozí je běžící iPhone, jinak nejnovější.
+        #[arg(long)]
+        simulator: Option<String>,
+        /// iOS: Xcode schéma. Výchozí je název Xcode projektu.
+        #[arg(long)]
+        scheme: Option<String>,
         #[command(flatten)]
         exec: ExecArgs,
     },
@@ -78,6 +85,26 @@ enum Command {
         #[command(flatten)]
         exec: ExecArgs,
     },
+    /// Ukáže běžící Gradle a Kotlin daemony, `daemons stop` je zastaví.
+    Daemons {
+        #[command(subcommand)]
+        action: Option<DaemonsAction>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Úklid buildu a cache. Bez úrovně jen ukáže, kolik která uvolní.
+    Clean {
+        /// project, build-dirs, konan nebo gradle-cache.
+        #[arg(value_parser = parse_clean_level)]
+        level: Option<vitals_runner::clean::CleanLevel>,
+        /// Smazat bez potvrzení.
+        #[arg(long, short)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, short)]
+        verbose: bool,
+    },
     /// Pošle libovolné argumenty přímo do ./gradlew (s čitelným výstupem a logem).
     Gradle {
         /// Argumenty pro Gradle, např. `vitals gradle :shared:dependencies`.
@@ -87,6 +114,20 @@ enum Command {
         #[arg(long)]
         verbose: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum DaemonsAction {
+    /// Zastaví daemony přes gradlew --stop.
+    Stop {
+        /// Ukončí i daemony jiných verzí Gradle a Kotlin daemony.
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+fn parse_clean_level(s: &str) -> Result<vitals_runner::clean::CleanLevel, String> {
+    s.parse()
 }
 
 #[derive(Args)]
@@ -156,11 +197,39 @@ fn main() -> ExitCode {
             Ok(0)
         }
         Command::Run {
+            target: RunTargetArg::Ios,
+            release,
+            simulator,
+            scheme,
+            exec,
+            ..
+        } => ops::run_ios(
+            &cli.project,
+            ops::IosArgs {
+                scheme: scheme.as_deref(),
+                simulator: simulator.as_deref(),
+                release,
+                verbose: exec.verbose,
+                no_check: exec.no_check,
+            },
+        ),
+        Command::Run {
             target,
             module,
             release,
             exec,
+            ..
         } => run_app(&cli.project, target, module.as_deref(), release, exec),
+        Command::Daemons { action, json } => match action {
+            None => ops::daemons(&cli.project, false, false, json),
+            Some(DaemonsAction::Stop { all }) => ops::daemons(&cli.project, true, all, json),
+        },
+        Command::Clean {
+            level,
+            yes,
+            json,
+            verbose,
+        } => ops::clean(&cli.project, level, yes, json, verbose),
         Command::Test {
             target,
             all,
@@ -209,9 +278,7 @@ fn run_app(
         RunTargetArg::Android => RunTarget::Android,
         RunTargetArg::Desktop => RunTarget::Desktop,
         RunTargetArg::Web => RunTarget::Web,
-        RunTargetArg::Ios => anyhow::bail!(
-            "`vitals run ios` přijde v další verzi (jen na macOS). Zatím spusť aplikaci z Xcode, nebo `vitals gradle :<modul>:linkDebugFrameworkIosSimulatorArm64`."
-        ),
+        RunTargetArg::Ios => unreachable!("run ios má vlastní větev"),
     };
     let (project, config) = build::load(path)?;
     let plan = vitals_runner::plan_run(&project, &config, target, module, release)?;

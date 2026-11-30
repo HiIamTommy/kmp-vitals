@@ -12,6 +12,7 @@
 //!
 //! [run]
 //! android-module = ":composeApp"
+//! ios-simulator = "iPhone 16 Pro"
 //! ```
 
 use std::collections::BTreeMap;
@@ -52,6 +53,10 @@ pub struct RunConfig {
     pub android_module: Option<String>,
     /// Modul, jehož testy spouští `vitals test`.
     pub test_module: Option<String>,
+    /// Xcode schéma pro `vitals run ios` (výchozí je název Xcode projektu).
+    pub ios_scheme: Option<String>,
+    /// Název nebo UDID simulátoru pro `vitals run ios`.
+    pub ios_simulator: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]

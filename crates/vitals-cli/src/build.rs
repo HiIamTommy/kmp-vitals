@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use vitals_core::report::RunOptions;
 use vitals_core::{all_rules, Config, Finding, Project, Report, Severity};
 use vitals_runner::{
-    android, run_gradle, DiagnosticSeverity, Event, GradlePlan, RunOutcome, Stream,
+    android, run_gradle, run_logged, DiagnosticSeverity, Event, GradlePlan, RunOutcome, Stream,
 };
 
 use crate::style;
@@ -113,13 +113,30 @@ pub fn execute(
 
 /// Spustí Gradle s průběhem na jednom řádku a souhrnem na konci.
 pub fn run_and_report(root: &Path, args: &[String], label: &str, verbose: bool) -> Result<i32> {
-    eprintln!("{} {}", style::bold("▶ gradlew"), args.join(" "));
+    run_job(root, Job::Gradle(args), label, verbose)
+}
+
+/// Co se spouští: Gradle wrapper, nebo jiný příkaz (xcodebuild).
+pub enum Job<'a> {
+    Gradle(&'a [String]),
+    Process {
+        cmd: Box<std::process::Command>,
+        display: String,
+    },
+}
+
+pub fn run_job(root: &Path, job: Job, label: &str, verbose: bool) -> Result<i32> {
+    let is_gradle = matches!(job, Job::Gradle(_));
+    match &job {
+        Job::Gradle(args) => eprintln!("{} {}", style::bold("▶ gradlew"), args.join(" ")),
+        Job::Process { display, .. } => eprintln!("{} {display}", style::bold("▶")),
+    }
     let live = std::io::stderr().is_terminal() && !verbose;
     let start = Instant::now();
     let mut current = String::new();
     let mut status_shown = false;
 
-    let outcome = run_gradle(root, args, label, |stream, line, event| {
+    let on_line = |stream: Stream, line: &str, event: Option<&Event>| {
         if verbose {
             match stream {
                 Stream::Stdout => println!("{line}"),
@@ -140,13 +157,21 @@ pub fn run_and_report(root: &Path, args: &[String], label: &str, verbose: bool) 
             }
         }
         // Logy, které Gradle tiskne jako `> Configure project`, se nezobrazují; celý výstup je v logu.
-    })?;
+    };
+    let outcome = match job {
+        Job::Gradle(args) => run_gradle(root, args, label, on_line)?,
+        Job::Process { cmd, display } => run_logged(root, *cmd, &display, label, on_line)?,
+    };
     if status_shown {
         eprint!("\r\x1b[2K");
     }
     print_outcome(root, &outcome, verbose);
     record_history(root, label, &outcome);
-    if outcome.success && outcome.missing_gradle_result() && !INTERRUPTED.load(Ordering::SeqCst) {
+    if is_gradle
+        && outcome.success
+        && outcome.missing_gradle_result()
+        && !INTERRUPTED.load(Ordering::SeqCst)
+    {
         eprintln!(
             "{} Gradle nevypsal výsledek buildu (řádek BUILD SUCCESSFUL), takže se nejspíš nic nespustilo. \
 Je {} opravdu Gradle wrapper? Testovací projekty ve fixtures/ mají jen falešný gradlew.",
