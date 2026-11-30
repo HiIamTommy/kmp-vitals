@@ -1,0 +1,158 @@
+name: Release
+
+# Spustí se pushnutím tagu vX.Y.Z (verze musí sedět s Cargo.toml).
+# Postaví binárky, vytvoří GitHub Release a aktualizuje Homebrew formuli
+# v HiIamTommy/homebrew-tap (pokud existuje secret HOMEBREW_TAP_TOKEN).
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existující tag, např. v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - name: Tag odpovídá verzi v Cargo.toml
+        run: |
+          cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "v$cargo_version" != "$TAG" ]; then
+            echo "::error::Tag $TAG neodpovídá verzi v Cargo.toml (v$cargo_version)"
+            exit 1
+          fi
+
+  build:
+    needs: check-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: musl-tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --release --locked -p vitals-cli --target ${{ matrix.target }}
+      - name: Zabalit (unix)
+        if: runner.os != 'Windows'
+        run: |
+          name="vitals-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/vitals" README.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+      - name: Zabalit (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "vitals-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force "dist/$name" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/vitals.exe", README.md "dist/$name/"
+          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
+          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii -NoNewline "dist/$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vitals-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Poznámky k vydání z CHANGELOG.md
+        run: |
+          version="${TAG#v}"
+          awk -v v="$version" '
+            $0 ~ "^## \\[?" v "\\]?" {on=1; next}
+            on && /^## / {exit}
+            on {print}
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "Vydání $TAG" > notes.md; fi
+          cat notes.md
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease";; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "vitals $TAG" --notes-file notes.md --verify-tag $prerelease
+          fi
+
+  homebrew:
+    needs: release
+    # Předběžné verze (v0.2.0-rc.1) do Homebrew nejdou.
+    if: ${{ !contains(github.event.inputs.tag || github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - name: Chybí token
+        if: env.TAP_TOKEN == ''
+        run: echo "::warning::Secret HOMEBREW_TAP_TOKEN není nastavený, Homebrew formule se neaktualizovala."
+      - uses: actions/download-artifact@v4
+        if: env.TAP_TOKEN != ''
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Vygenerovat formuli
+        if: env.TAP_TOKEN != ''
+        run: packaging/render-formula.sh "${TAG#v}" dist > vitals.rb && cat vitals.rb
+      - name: Pushnout do HiIamTommy/homebrew-tap
+        if: env.TAP_TOKEN != ''
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/HiIamTommy/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp vitals.rb tap/Formula/vitals.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/vitals.rb
+          if git diff --cached --quiet; then echo "Formule beze změny"; exit 0; fi
+          git commit -m "vitals ${TAG}"
+          git push

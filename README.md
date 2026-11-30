@@ -13,11 +13,19 @@ Hotové jsou první tři kroky MVP z [docs/PLAN.md](docs/PLAN.md): kontrola obla
 
 ## Instalace
 
-Potřebuješ Rust (stable, 1.85+):
+Homebrew (macOS, Linux):
 
 ```sh
-cargo install --path crates/vitals-cli
+brew install hiiamtommy/tap/vitals
 ```
+
+Hotové binárky pro macOS, Linux a Windows jsou u každého [vydání](https://github.com/HiIamTommy/kmp-vitals/releases). Ze zdrojáků (Rust stable, 1.85+):
+
+```sh
+cargo install --git https://github.com/HiIamTommy/kmp-vitals vitals-cli
+```
+
+Jak se vydávají nové verze: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Použití
 
