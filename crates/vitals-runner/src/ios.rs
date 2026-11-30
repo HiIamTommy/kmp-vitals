@@ -353,7 +353,9 @@ mod tests {
             XcodeContainer::Project(PathBuf::from("Notes.xcodeproj"))
         );
         assert_eq!(plan.scheme, "Notes");
-        let args = plan.args_for(XcodeAction::Build, None);
+        let mut args = plan.args_for(XcodeAction::Build, None);
+        // xcodebuild běží jen na macOS; na Windows má cesta v testu zpětná lomítka.
+        args[9] = args[9].replace('\\', "/");
         assert_eq!(
             args,
             [
