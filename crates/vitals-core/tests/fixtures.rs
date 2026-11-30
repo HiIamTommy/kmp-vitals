@@ -167,8 +167,10 @@ fn copy_fixture(name: &str) -> tempfile::TempDir {
 fn android_only_reports_general_problems() {
     let dir = copy_fixture("android-only");
     let app = dir.path().join("app/build.gradle.kts");
+    // Na Windows je fixture po checkoutu s CRLF, úpravy níž počítají s LF.
     let script = std::fs::read_to_string(&app)
         .unwrap()
+        .replace("\r\n", "\n")
         .replace("    alias(libs.plugins.composeCompiler)\n", "")
         .replace(
             "    buildFeatures {",
