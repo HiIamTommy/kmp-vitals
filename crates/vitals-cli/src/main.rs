@@ -1,5 +1,6 @@
 mod build;
 mod check;
+mod lint;
 mod ops;
 mod style;
 
@@ -85,6 +86,26 @@ enum Command {
         #[command(flatten)]
         exec: ExecArgs,
     },
+    /// Spustí lintery projektu. Bez platformy kontroluje Android i iOS.
+    ///
+    /// android: Android Lint, ios: SwiftLint. detekt, ktlint a Spotless kontrolují sdílený
+    /// Kotlin, takže běží pro obě platformy.
+    Lint {
+        #[arg(value_enum)]
+        platform: Option<LintPlatformArg>,
+        /// Opravit, co jde opravit automaticky (lintFix, ktlintFormat, spotlessApply, swiftlint --fix).
+        #[arg(long)]
+        fix: bool,
+        /// Výstup jako JSON (pro CI).
+        #[arg(long)]
+        json: bool,
+        /// Vypsat všechny nálezy (bez limitu) a celý výstup Gradle.
+        #[arg(long, short)]
+        verbose: bool,
+        /// Další argumenty pro Gradle za `--`.
+        #[arg(last = true)]
+        extra: Vec<String>,
+    },
     /// Ukáže běžící Gradle a Kotlin daemony, `daemons stop` je zastaví.
     Daemons {
         #[command(subcommand)]
@@ -162,6 +183,12 @@ enum RunTargetArg {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum LintPlatformArg {
+    Android,
+    Ios,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum TestTargetArg {
     Android,
     Ios,
@@ -220,6 +247,24 @@ fn main() -> ExitCode {
             exec,
             ..
         } => run_app(&cli.project, target, module.as_deref(), release, exec),
+        Command::Lint {
+            platform,
+            fix,
+            json,
+            verbose,
+            extra,
+        } => lint::run(lint::LintArgs {
+            path: &cli.project,
+            scope: match platform {
+                Some(LintPlatformArg::Android) => vitals_runner::lint::LintScope::Android,
+                Some(LintPlatformArg::Ios) => vitals_runner::lint::LintScope::Ios,
+                None => vitals_runner::lint::LintScope::All,
+            },
+            fix,
+            json,
+            verbose,
+            extra,
+        }),
         Command::Daemons { action, json } => match action {
             None => ops::daemons(&cli.project, false, false, json),
             Some(DaemonsAction::Stop { all }) => ops::daemons(&cli.project, true, all, json),

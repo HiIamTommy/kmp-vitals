@@ -127,6 +127,39 @@ pub enum Job<'a> {
 
 pub fn run_job(root: &Path, job: Job, label: &str, verbose: bool) -> Result<i32> {
     let is_gradle = matches!(job, Job::Gradle(_));
+    let outcome = run_with_progress(root, job, label, verbose)?;
+    print_outcome(root, &outcome, verbose);
+    record_history(root, label, &outcome);
+    if is_gradle
+        && outcome.success
+        && outcome.missing_gradle_result()
+        && !INTERRUPTED.load(Ordering::SeqCst)
+    {
+        eprintln!("{}", not_gradle_warning());
+        return Ok(1);
+    }
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        eprintln!("{}", style::yellow("Přerušeno (Ctrl+C)."));
+        return Ok(130);
+    }
+    Ok(if outcome.success {
+        0
+    } else {
+        outcome.exit_code.filter(|c| *c != 0).unwrap_or(1)
+    })
+}
+
+pub fn not_gradle_warning() -> String {
+    format!(
+        "{} Gradle nevypsal výsledek buildu (řádek BUILD SUCCESSFUL), takže se nejspíš nic nespustilo. \
+Je {} opravdu Gradle wrapper? Testovací projekty ve fixtures/ mají jen falešný gradlew.",
+        style::yellow("Pozor:"),
+        if cfg!(windows) { "gradlew.bat" } else { "gradlew" }
+    )
+}
+
+/// Spustí Gradle nebo jiný příkaz s průběhem na jednom řádku. Nic nevypisuje o výsledku.
+pub fn run_with_progress(root: &Path, job: Job, label: &str, verbose: bool) -> Result<RunOutcome> {
     match &job {
         Job::Gradle(args) => eprintln!("{} {}", style::bold("▶ gradlew"), args.join(" ")),
         Job::Process { display, .. } => eprintln!("{} {display}", style::bold("▶")),
@@ -165,34 +198,11 @@ pub fn run_job(root: &Path, job: Job, label: &str, verbose: bool) -> Result<i32>
     if status_shown {
         eprint!("\r\x1b[2K");
     }
-    print_outcome(root, &outcome, verbose);
-    record_history(root, label, &outcome);
-    if is_gradle
-        && outcome.success
-        && outcome.missing_gradle_result()
-        && !INTERRUPTED.load(Ordering::SeqCst)
-    {
-        eprintln!(
-            "{} Gradle nevypsal výsledek buildu (řádek BUILD SUCCESSFUL), takže se nejspíš nic nespustilo. \
-Je {} opravdu Gradle wrapper? Testovací projekty ve fixtures/ mají jen falešný gradlew.",
-            style::yellow("Pozor:"),
-            if cfg!(windows) { "gradlew.bat" } else { "gradlew" }
-        );
-        return Ok(1);
-    }
-    if INTERRUPTED.load(Ordering::SeqCst) {
-        eprintln!("{}", style::yellow("Přerušeno (Ctrl+C)."));
-        return Ok(130);
-    }
-    Ok(if outcome.success {
-        0
-    } else {
-        outcome.exit_code.filter(|c| *c != 0).unwrap_or(1)
-    })
+    Ok(outcome)
 }
 
 /// Cesta relativně ke kořeni projektu, pokud v něm leží.
-fn relative(root: &Path, file: &str) -> String {
+pub fn relative(root: &Path, file: &str) -> String {
     let norm = |s: &str| s.replace('\\', "/");
     let file_n = norm(file);
     let root_n = norm(&root.display().to_string());
@@ -321,7 +331,7 @@ fn print_outcome(root: &Path, o: &RunOutcome, verbose: bool) {
 }
 
 /// Doba každého buildu do `.vitals/history/builds.jsonl` (pro trend v `vitals status`).
-fn record_history(root: &Path, label: &str, o: &RunOutcome) {
+pub fn record_history(root: &Path, label: &str, o: &RunOutcome) {
     let Ok(dir) = vitals_runner::gradle::vitals_dir(root, "history") else {
         return;
     };

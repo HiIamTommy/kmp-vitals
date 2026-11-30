@@ -38,6 +38,11 @@ vitals test android | ios | all
 vitals build [--release]
 vitals gradle <cokoli>        # libovolné argumenty přímo do ./gradlew
 
+vitals lint                   # lintery pro Android i iOS
+vitals lint android | ios     # jen jedna platforma
+vitals lint --fix             # opraví, co jde (lintFix, ktlintFormat, spotlessApply, swiftlint --fix)
+vitals lint --json            # nálezy pro CI
+
 vitals daemons                # běžící Gradle a Kotlin daemony (paměť, verze)
 vitals daemons stop [--all]   # gradlew --stop, s --all i daemony jiných verzí
 vitals clean                  # ukáže úrovně úklidu a kolik místa uvolní, nic nemaže
@@ -46,6 +51,8 @@ vitals clean konan | gradle-cache
 ```
 
 Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické soubory, pár ms); vypíná se přes `--no-check`. Přepínač `--verbose` ukáže celý výstup Gradle, další argumenty pro Gradle jdou za `--` (`vitals build -- --scan`). Celý log každého běhu je v `.vitals/logs/`, doby buildů v `.vitals/history/`. Složka `.vitals/` má vlastní `.gitignore`.
+
+`vitals lint` sám zjistí, které lintery projekt má. Android Lint (moduly s `com.android.application`/`com.android.library`) patří k `android`, SwiftLint (iOS aplikace ve Swiftu, když je nainstalovaný) k `ios`. detekt, ktlint a Spotless kontrolují sdílený Kotlin, takže běží u obou platforem. Gradle tasky běží s `--continue`, nálezy se čtou z reportů v `build/reports` (fungují i při `UP-TO-DATE`) a vypíšou se dohromady podle souborů. Exit code je 1, když lint najde chybu nebo nedoběhne.
 
 ## Konfigurace (`vitals.toml`)
 
