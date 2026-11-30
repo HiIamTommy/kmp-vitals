@@ -2,13 +2,11 @@
 
 ## Jak se vydává
 
-1. V `Cargo.toml` (`[workspace.package]`) zvedni `version` a přesuň položky z `## [Unreleased]` v `CHANGELOG.md` pod novou sekci `## [X.Y.Z]`. Commit přes PR do `main`.
-2. Na `main` vytvoř a pushni tag:
-   ```sh
-   git tag v0.2.0 && git push origin v0.2.0
-   ```
-3. Workflow `Release` ověří, že tag sedí s `Cargo.toml`, postaví binárky, vytvoří GitHub Release s textem z `CHANGELOG.md` a aktualizuje formuli v `HiIamTommy/homebrew-tap`.
+1. V `Cargo.toml` (`[workspace.package]`) zvedni `version` a přesuň položky z `## [Unreleased]` v `CHANGELOG.md` pod novou sekci `## [X.Y.Z]`.
+2. Mergni to do `main`.
+3. Workflow `Release` si všimne, že pro novou verzi ještě není tag, vytvoří `vX.Y.Z`, postaví binárky, vytvoří GitHub Release s textem z `CHANGELOG.md` a aktualizuje formuli v `HiIamTommy/homebrew-tap`.
 
+Push na `main` bez změny verze nic nevydá (tag už existuje). Tag lze pushnout i ručně (`git tag v0.2.0 && git push origin v0.2.0`), musí ale sedět s `Cargo.toml`.
 Tag s pomlčkou (`v0.2.0-rc.1`) se vydá jako pre-release a do Homebrew nejde.
 Když workflow spadne, lze ho pustit znovu ručně (Actions → Release → Run workflow, zadat existující tag).
 

@@ -1,10 +1,13 @@
 name: Release
 
-# Spustí se pushnutím tagu vX.Y.Z (verze musí sedět s Cargo.toml).
-# Postaví binárky, vytvoří GitHub Release a aktualizuje Homebrew formuli
-# v HiIamTommy/homebrew-tap (pokud existuje secret HOMEBREW_TAP_TOKEN).
+# Vydání se spouští samo: když se na main dostane nová verze v Cargo.toml
+# ([workspace.package] version), pro kterou ještě neexistuje tag, workflow
+# vytvoří tag vX.Y.Z, postaví binárky, vytvoří GitHub Release a aktualizuje
+# Homebrew formuli v HiIamTommy/homebrew-tap (secret HOMEBREW_TAP_TOKEN).
+# Funguje i ruční push tagu nebo ruční spuštění pro existující tag.
 on:
   push:
+    branches: [main]
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
   workflow_dispatch:
     inputs:
@@ -15,26 +18,51 @@ on:
 permissions:
   contents: write
 
-env:
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  check-version:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      release: ${{ steps.tag.outputs.release }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.TAG }}
-      - name: Tag odpovídá verzi v Cargo.toml
+          ref: ${{ github.event.inputs.tag || github.sha }}
+      - name: Určit tag a zkontrolovat verzi
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          if [ "v$cargo_version" != "$TAG" ]; then
-            echo "::error::Tag $TAG neodpovídá verzi v Cargo.toml (v$cargo_version)"
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$version"
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+              echo "Tag $tag už existuje, není co vydávat."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+            echo "Vytvořen tag $tag na $GITHUB_SHA"
+          fi
+          if [ "v$version" != "$tag" ]; then
+            echo "::error::Tag $tag neodpovídá verzi v Cargo.toml (v$version)"
             exit 1
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: check-version
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +81,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.prepare.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -89,12 +117,14 @@ jobs:
             dist/*.sha256
 
   release:
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.prepare.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -122,16 +152,17 @@ jobs:
           fi
 
   homebrew:
-    needs: release
+    needs: [prepare, release]
     # Předběžné verze (v0.2.0-rc.1) do Homebrew nejdou.
-    if: ${{ !contains(github.event.inputs.tag || github.ref_name, '-') }}
+    if: ${{ !contains(needs.prepare.outputs.tag, '-') }}
     runs-on: ubuntu-latest
     env:
+      TAG: ${{ needs.prepare.outputs.tag }}
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.prepare.outputs.tag }}
       - name: Chybí token
         if: env.TAP_TOKEN == ''
         run: echo "::warning::Secret HOMEBREW_TAP_TOKEN není nastavený, Homebrew formule se neaktualizovala."
