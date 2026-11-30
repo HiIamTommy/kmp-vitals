@@ -10,6 +10,7 @@ pub mod daemons;
 pub mod gradle;
 pub mod ios;
 pub mod known;
+pub mod lint;
 pub mod output;
 pub mod tasks;
 

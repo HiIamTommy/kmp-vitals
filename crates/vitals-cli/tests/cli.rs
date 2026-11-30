@@ -177,3 +177,84 @@ fn daemons_json() {
         .unwrap()
         .is_array());
 }
+
+/// Projekt s Android aplikací a detektem a falešným gradlew, který zapíše reporty linterů.
+#[cfg(unix)]
+fn lint_project() -> tempfile::TempDir {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    fs::write(r.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    fs::write(r.join("build.gradle.kts"), "").unwrap();
+    fs::create_dir_all(r.join("app/src/main/kotlin")).unwrap();
+    fs::write(
+        r.join("app/build.gradle.kts"),
+        "plugins {\n  id(\"com.android.application\")\n  id(\"io.gitlab.arturbosch.detekt\")\n}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(r.join("gradle/wrapper")).unwrap();
+    fs::write(r.join("gradle/wrapper/gradle-wrapper.jar"), "").unwrap();
+    fs::write(
+        r.join("gradlew"),
+        r#"#!/bin/sh
+echo "args: $*"
+mkdir -p app/build/reports/detekt
+cat > app/build/reports/lint-results-debug.xml <<'X'
+<issues><issue id="HardcodedText" severity="Error" message="Hardcoded string &quot;Hi&quot;"><location file="PROJ/app/src/main/res/layout/main.xml" line="7" column="9"/></issue></issues>
+X
+cat > app/build/reports/detekt/detekt.xml <<'X'
+<checkstyle><file name="PROJ/app/src/main/kotlin/A.kt"><error line="3" column="1" severity="warning" message="Too long" source="detekt.LongMethod"/></file></checkstyle>
+X
+sed -i.bak "s#PROJ#$(pwd)#" app/build/reports/lint-results-debug.xml app/build/reports/detekt/detekt.xml
+echo "> Task :app:lint FAILED"
+echo "> Task :app:detekt"
+echo "BUILD FAILED in 2s"
+exit 1
+"#,
+    )
+    .unwrap();
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_android_reads_reports() {
+    let dir = lint_project();
+    let p = dir.path().to_str().unwrap();
+    let (code, _, err) = vitals(&["-C", p, "lint", "android"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("app/src/main/res/layout/main.xml"), "{err}");
+    assert!(err.contains("Hardcoded string \"Hi\""), "{err}");
+    assert!(err.contains("[detekt LongMethod]"), "{err}");
+    assert!(err.contains("✗ Lint našel chyby"), "{err}");
+    // Selhání tasku lint vysvětlují nálezy, takže se neukazuje „Co se pokazilo“.
+    assert!(!err.contains("Co se pokazilo"), "{err}");
+
+    let (code, out, _) = vitals(&["-C", p, "lint", "--json"]);
+    assert_eq!(code, 1);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["success"], false);
+    assert_eq!(v["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(v["tools"][0]["tool"], "android-lint");
+    assert_eq!(v["tools"][0]["errors"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_ios_runs_only_kotlin_linters_and_skips_swiftlint() {
+    let dir = lint_project();
+    std::fs::create_dir_all(dir.path().join("iosApp/iosApp")).unwrap();
+    std::fs::write(dir.path().join("iosApp/iosApp/App.swift"), "").unwrap();
+    let p = dir.path().to_str().unwrap();
+    let (_, out, err) = vitals(&["-C", p, "lint", "ios", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let tools: Vec<_> = v["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["tool"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(tools, ["detekt"], "{err}");
+    assert!(err.contains("▶ gradlew detekt --continue"), "{err}");
+    assert_eq!(v["skipped"][0]["tool"], "swiftlint");
+}
