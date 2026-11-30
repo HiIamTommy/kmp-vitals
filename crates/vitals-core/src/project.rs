@@ -1,4 +1,4 @@
-//! Model KMP projektu sestavený ze statických souborů.
+//! Model Gradle projektu (KMP nebo čistý Android) sestavený ze statických souborů.
 //!
 //! Model se sestaví jednou a všechna pravidla nad ním jen čtou.
 
@@ -29,6 +29,8 @@ pub enum LoadError {
     NotADirectory(PathBuf),
     #[error("v {0} ani v nadřazených složkách není settings.gradle(.kts), nejde o Gradle projekt")]
     NotGradleProject(PathBuf),
+    #[error("{0} vypadá jako čistý iOS projekt ({1}) bez Gradle. Ten Vitals zatím nepodporuje, umí KMP a čisté Android projekty. Podpora čistého iOS je v plánu (docs/PLAN.md, část Typy projektů).")]
+    IosOnlyProject(PathBuf, String),
     #[error("nejde přečíst {path}: {source}")]
     Io {
         path: PathBuf,
@@ -64,6 +66,30 @@ pub struct Project {
     /// Složky s Xcode projektem (typicky `iosApp`).
     pub ios_apps: Vec<IosApp>,
     pub shared_ui: SharedUi,
+    pub kind: ProjectKind,
+}
+
+/// Typ projektu podle pluginů v modulech. Podle něj se vybírají pravidla a příkazy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    /// Aspoň jeden modul má plugin `org.jetbrains.kotlin.multiplatform`.
+    #[default]
+    Multiplatform,
+    /// Čistý Android: Android moduly (AGP), žádný KMP modul.
+    Android,
+    /// Jiný Gradle projekt (JVM knihovna, backend). Vitals umí jen obecné Gradle kontroly.
+    Gradle,
+}
+
+impl ProjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProjectKind::Multiplatform => "Kotlin Multiplatform",
+            ProjectKind::Android => "čistý Android",
+            ProjectKind::Gradle => "Gradle (bez Androidu a KMP)",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -127,6 +153,14 @@ impl Module {
         self.kind == ModuleKind::Multiplatform
     }
 
+    /// Modul s klasickým AGP pluginem (aplikace nebo knihovna).
+    pub fn is_android(&self) -> bool {
+        matches!(
+            self.kind,
+            ModuleKind::AndroidApp | ModuleKind::AndroidLibrary
+        )
+    }
+
     pub fn display_name(&self) -> &str {
         if self.path == ":" {
             "(root)"
@@ -170,8 +204,15 @@ impl Project {
         if !start.is_dir() {
             return Err(LoadError::NotADirectory(start.to_path_buf()));
         }
-        let root = Self::find_root(start)
-            .ok_or_else(|| LoadError::NotGradleProject(start.to_path_buf()))?;
+        let root = match Self::find_root(start) {
+            Some(root) => root,
+            None => {
+                return Err(match detect_ios_only(start) {
+                    Some(what) => LoadError::IosOnlyProject(start.to_path_buf(), what),
+                    None => LoadError::NotGradleProject(start.to_path_buf()),
+                })
+            }
+        };
 
         let settings =
             read_first(&root, &["settings.gradle.kts", "settings.gradle"])?.map(|(path, text)| {
@@ -227,7 +268,9 @@ impl Project {
             modules,
             ios_apps,
             shared_ui: SharedUi::default(),
+            kind: ProjectKind::default(),
         };
+        project.kind = detect_kind(&project.modules);
         project.shared_ui = detect_shared_ui(&project);
         Ok(project)
     }
@@ -241,7 +284,27 @@ impl Project {
     }
 
     pub fn is_multiplatform(&self) -> bool {
-        self.modules.iter().any(Module::is_multiplatform)
+        self.kind == ProjectKind::Multiplatform
+    }
+
+    /// Android moduly (AGP aplikace a knihovny).
+    pub fn android_modules(&self) -> impl Iterator<Item = &Module> {
+        self.modules.iter().filter(|m| m.is_android())
+    }
+
+    /// Má projekt iOS část: Xcode aplikaci, nebo KMP modul s Apple targetem.
+    pub fn has_ios(&self) -> bool {
+        !self.ios_apps.is_empty()
+            || self.multiplatform_modules().any(|m| {
+                m.script.as_ref().is_some_and(|s| {
+                    s.targets.iter().any(|t| {
+                        t.kind.starts_with("ios")
+                            || t.kind.starts_with("macos")
+                            || t.kind.starts_with("tvos")
+                            || t.kind.starts_with("watchos")
+                    })
+                })
+            })
     }
 
     pub fn gradle_version(&self) -> Option<Version> {
@@ -414,6 +477,35 @@ fn load_module(
         kind,
         source_sets,
     })
+}
+
+fn detect_kind(modules: &[Module]) -> ProjectKind {
+    if modules.iter().any(Module::is_multiplatform) {
+        ProjectKind::Multiplatform
+    } else if modules
+        .iter()
+        .any(|m| m.is_android() || m.has_plugin(ANDROID_KMP_LIB_PLUGIN))
+    {
+        ProjectKind::Android
+    } else {
+        ProjectKind::Gradle
+    }
+}
+
+/// Pozná složku s čistým iOS projektem (Xcode projekt, workspace nebo Swift package),
+/// aby chyba „není Gradle projekt“ řekla, o co jde. Vrací popis nalezeného souboru.
+fn detect_ios_only(start: &Path) -> Option<String> {
+    let mut names: Vec<String> = fs::read_dir(start)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .find(|n| n.ends_with(".xcworkspace") || n.ends_with(".xcodeproj"))
+        .or_else(|| names.iter().find(|n| *n == "Package.swift"))
+        .cloned()
 }
 
 /// Zkratky pluginů (`kotlin-android`, `com.android.application`) na plné ID.

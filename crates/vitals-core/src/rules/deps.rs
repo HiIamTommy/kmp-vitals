@@ -26,6 +26,7 @@ const fn meta(
         why,
         docs,
         fast: true,
+        kmp_only: true,
     }
 }
 

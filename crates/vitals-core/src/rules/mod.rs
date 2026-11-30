@@ -23,9 +23,23 @@ pub struct RuleMeta {
     pub docs: Option<&'static str>,
     /// Rychlé pravidlo (jen statické soubory). Takové se spouští i před buildem.
     pub fast: bool,
+    /// Pravidlo dává smysl jen pro Kotlin Multiplatform. V čistém Android projektu
+    /// se nespouští a jeho oblast se nehodnotí.
+    pub kmp_only: bool,
 }
 
 impl RuleMeta {
+    /// Označí pravidlo jako platné jen pro KMP projekty.
+    pub const fn kmp_only(mut self) -> Self {
+        self.kmp_only = true;
+        self
+    }
+
+    /// Platí pravidlo pro tento projekt?
+    pub fn applies_to(&self, project: &Project) -> bool {
+        !self.kmp_only || project.is_multiplatform()
+    }
+
     /// Nový nález s výchozí závažností pravidla.
     pub fn finding(&self, message: impl Into<String>) -> Finding {
         Finding {

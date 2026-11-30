@@ -1,6 +1,6 @@
 # Vitals
 
-**Vitals** (příkaz `vitals`) je CLI nástroj v Rustu pro každodenní práci s Kotlin Multiplatform projekty.
+**Vitals** (příkaz `vitals`) je CLI nástroj v Rustu pro každodenní práci s Kotlin Multiplatform projekty. Umí i čisté Android projekty.
 
 - **Kontrola zdraví projektu:** najde, co je v KMP projektu špatně nastavené, zastaralé, rizikové nebo pomalé (build, závislosti, sdílený kód, API pro Swift, integrace do iOS, sdílené UI v Compose Multiplatform, testy). U každého nálezu vysvětlí proč a jak ho opravit. Kód sám nepřesouvá ani nepřepisuje.
 - **Jednodušší `./gradlew`:** krátké příkazy jako `vitals run android`, `vitals run ios` nebo `vitals test`, čitelné chyby buildu s radou a správa daemonů a cache. Gradle nenahrazuje, jen ho obaluje.
@@ -54,6 +54,12 @@ Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické
 
 `vitals lint` sám zjistí, které lintery projekt má. Android Lint (moduly s `com.android.application`/`com.android.library`) patří k `android`, SwiftLint (iOS aplikace ve Swiftu, když je nainstalovaný) k `ios`. detekt, ktlint a Spotless kontrolují sdílený Kotlin, takže běží u obou platforem. Gradle tasky běží s `--continue`, nálezy se čtou z reportů v `build/reports` (fungují i při `UP-TO-DATE`) a vypíšou se dohromady podle souborů. Exit code je 1, když lint najde chybu nebo nedoběhne.
 
+## Čisté Android projekty
+
+Vitals pozná, jestli jde o KMP, nebo čistý Android projekt (`Typ projektu` v reportu, `project.kind` v JSON). V čistém Androidu se nespouští pravidla jen pro KMP (v `vitals rules` označená „(jen KMP)“), `vitals test` spustí `testDebugUnitTest` ve všech Android modulech a `vitals lint` jen Android Lint a Kotlin lintery. Příkazy pro iOS řeknou, že projekt nemá iOS část.
+
+Čistý iOS projekt (jen Xcode/SPM, bez Gradle) zatím podporovaný není. Vitals ho pozná a řekne to, návrh je v [docs/PLAN.md](docs/PLAN.md) v části Typy projektů.
+
 ## Konfigurace (`vitals.toml`)
 
 ```toml
@@ -81,7 +87,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -p vitals-cli -- -C fixtures/no-ui check
 ```
 
-Testovací projekty jsou ve `fixtures/`: `no-ui` (sdílená logika, nativní UI, spousta problémů) a `compose-mp` (zdravý projekt se sdíleným UI, nesmí mít žádný nález).
+Testovací projekty jsou ve `fixtures/`: `no-ui` (sdílená logika, nativní UI, spousta problémů) `compose-mp` (zdravý projekt se sdíleným UI, nesmí mít žádný nález) a `android-only` (zdravý čistý Android projekt s Jetpack Compose, taky bez nálezu).
 
 ## Platformy
 

@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use vitals_core::report::RunOptions;
 use vitals_core::ui::SharedUiMode;
-use vitals_core::{all_rules, Area, Config, Project, Report, Severity};
+use vitals_core::{all_rules, Area, Config, Project, ProjectKind, Report, Severity};
 
 use crate::style;
 
@@ -71,7 +71,11 @@ fn print_report(r: &Report) {
             format!("({})", versions.join(", "))
         })
     );
-    println!("Sdílené UI: {}", shared_ui_label(p.shared_ui.mode));
+    println!("Typ projektu: {}", p.kind.label());
+    // Sdílené UI dává smysl jen u KMP. U čistého Androidu je Compose prostě Jetpack Compose.
+    if p.kind == ProjectKind::Multiplatform {
+        println!("Sdílené UI: {}", shared_ui_label(p.shared_ui.mode));
+    }
     println!();
 
     for f in &r.findings {
@@ -159,6 +163,7 @@ pub fn list_rules(json: bool) {
                     "why": m.why,
                     "docs": m.docs,
                     "fast": m.fast,
+                    "kmp_only": m.kmp_only,
                 })
             })
             .collect();
@@ -168,11 +173,16 @@ pub fn list_rules(json: bool) {
     for r in &rules {
         let m = r.meta();
         println!(
-            "{}  {:<9} {}  {}",
+            "{}  {:<9} {}  {}{}",
             style::bold(m.id),
             m.area.as_str(),
             style::severity_badge(m.severity),
-            m.title
+            m.title,
+            if m.kmp_only {
+                style::dim(" (jen KMP)")
+            } else {
+                String::new()
+            }
         );
     }
 }
