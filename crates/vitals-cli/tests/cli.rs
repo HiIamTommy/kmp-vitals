@@ -77,12 +77,59 @@ fn check_android_only_project() {
 }
 
 #[test]
-fn ios_only_project_is_explained() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("App.xcodeproj")).unwrap();
-    let (code, _, err) = vitals(&["-C", dir.path().to_str().unwrap(), "check"]);
+fn check_ios_only_project() {
+    let p = fixture("ios-only");
+    let (code, out, _) = vitals(&["-C", p.to_str().unwrap(), "check"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Notes (iOS 16.0+, Swift 5.0, SPM)"), "{out}");
+    assert!(out.contains("Typ projektu: čistý iOS"), "{out}");
+    assert!(out.contains("ios       100"), "{out}");
+    assert!(!out.contains("build     "), "{out}");
+}
+
+#[test]
+fn ios_only_project_has_no_android() {
+    let p = fixture("ios-only");
+    let p = p.to_str().unwrap();
+    let (code, _, err) = vitals(&["-C", p, "run", "android"]);
     assert_eq!(code, 2);
-    assert!(err.contains("čistý iOS projekt"), "{err}");
+    assert!(err.contains("nemá Gradle"), "{err}");
+    let (code, _, err) = vitals(&["-C", p, "clean", "konan"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("nedává smysl"), "{err}");
+    let (code, out, _) = vitals(&["-C", p, "clean", "--json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let levels: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["level"].as_str().unwrap())
+        .collect();
+    assert_eq!(levels, ["project", "derived-data", "spm-cache"]);
+}
+
+/// Bez macOS iOS příkazy jen vypíšou informační hlášku a skončí s kódem 1.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn ios_commands_need_macos() {
+    let p = fixture("ios-only");
+    let p = p.to_str().unwrap();
+    for args in [
+        &["test"][..],
+        &["build"],
+        &["build", "--release"],
+        &["run", "ios"],
+        &["clean", "derived-data", "--yes"],
+    ] {
+        let mut all = vec!["-C", p];
+        all.extend_from_slice(args);
+        let (code, _, err) = vitals(&all);
+        assert_eq!(code, 1, "{args:?}: {err}");
+        assert!(err.contains("potřebuje macOS s Xcode"), "{args:?}: {err}");
+        assert!(!err.contains("chyba:"), "{args:?}: {err}");
+        assert!(!err.contains("xcodebuild"), "{args:?}: {err}");
+    }
 }
 
 #[test]
@@ -169,8 +216,11 @@ fn failed_build_shows_known_failure_hint() {
 fn run_ios_needs_macos() {
     let p = fixture("compose-mp");
     let (code, _, err) = vitals(&["-C", p.to_str().unwrap(), "run", "ios"]);
-    assert_eq!(code, 2);
-    assert!(err.contains("macOS"), "{err}");
+    assert_eq!(code, 1);
+    assert!(err.contains("potřebuje macOS s Xcode"), "{err}");
+    let (code, _, err) = vitals(&["-C", p.to_str().unwrap(), "test", "ios"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("potřebuje macOS s Xcode"), "{err}");
 }
 
 #[test]
@@ -185,7 +235,18 @@ fn clean_lists_levels_without_deleting() {
         .iter()
         .map(|t| t["level"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(levels, ["project", "build-dirs", "konan", "gradle-cache"]);
+    // KMP s iosApp má i úrovně pro Xcode.
+    assert_eq!(
+        levels,
+        [
+            "project",
+            "build-dirs",
+            "konan",
+            "gradle-cache",
+            "derived-data",
+            "spm-cache"
+        ]
+    );
 }
 
 #[test]

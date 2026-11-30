@@ -65,9 +65,10 @@ static FINISHED: LazyLock<Regex> =
 // xcodebuild: `** BUILD SUCCEEDED **`, `** BUILD FAILED **`
 static XCODE_FINISHED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\*\* (?:BUILD|TEST|ARCHIVE) (SUCCEEDED|FAILED) \*\*").unwrap());
-// clang/swiftc v xcodebuild: `/path/File.swift:12:5: error: message`
+// clang/swiftc v xcodebuild: `/path/File.swift:12:5: error: message`,
+// selhaný XCTest: `/path/Tests.swift:12: error: -[Tests testX] : XCTAssertEqual failed`
 static XCODE_DIAG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^((?:/|[A-Za-z]:\\)[^:]+):(\d+):(\d+): (error|warning): (.*)$").unwrap()
+    Regex::new(r"^((?:/|[A-Za-z]:\\)[^:]+):(\d+)(?::(\d+))?: (error|warning): (.*)$").unwrap()
 });
 
 #[derive(Debug, Default)]
@@ -204,7 +205,7 @@ pub fn parse_diagnostic(line: &str) -> Option<Diagnostic> {
             },
             file: Some(c[1].to_string()),
             line: c[2].parse().ok(),
-            column: c[3].parse().ok(),
+            column: c.get(3).and_then(|m| m.as_str().parse().ok()),
             message: c[5].to_string(),
         });
     }
@@ -252,6 +253,18 @@ mod tests {
         assert_eq!(s.diagnostics.len(), 1);
         assert_eq!(s.diagnostics[0].line, Some(2));
         assert_eq!(s.diagnostics[0].message, "no such module 'Shared'");
+    }
+
+    #[test]
+    fn parses_failed_xctest() {
+        let mut p = OutputParser::new();
+        p.feed("/Users/me/App/AppTests/AppTests.swift:14: error: -[AppTests.AppTests testSum] : XCTAssertEqual failed: (\"3\") is not equal to (\"4\")");
+        p.feed("** TEST FAILED **");
+        let s = p.into_summary();
+        assert_eq!(s.success, Some(false));
+        assert_eq!(s.diagnostics[0].line, Some(14));
+        assert_eq!(s.diagnostics[0].column, None);
+        assert!(s.diagnostics[0].message.contains("testSum"));
     }
 
     #[test]

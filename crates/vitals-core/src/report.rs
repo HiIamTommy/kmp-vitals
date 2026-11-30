@@ -9,6 +9,7 @@ use crate::finding::{Area, Finding, Severity};
 use crate::project::{ModuleKind, Project, ProjectKind};
 use crate::rules::Rule;
 use crate::ui::SharedUi;
+use crate::xcode::{self, DependencyManager};
 
 /// Kterou podmnožinu pravidel spustit.
 #[derive(Debug, Clone, Default)]
@@ -38,6 +39,12 @@ pub struct ProjectSummary {
     pub gradle: Option<String>,
     pub agp: Option<String>,
     pub compose_multiplatform: Option<String>,
+    /// Nejnižší `IPHONEOS_DEPLOYMENT_TARGET` iOS aplikací.
+    pub ios_deployment_target: Option<String>,
+    /// Nejnižší `SWIFT_VERSION` iOS aplikací.
+    pub swift: Option<String>,
+    /// Správci závislostí iOS aplikací (`spm`, `cocoa-pods`, `carthage`).
+    pub ios_dependencies: Vec<DependencyManager>,
     pub shared_ui: SharedUi,
     pub modules: Vec<ModuleSummary>,
 }
@@ -148,15 +155,36 @@ impl Report {
 fn summarize(p: &Project) -> ProjectSummary {
     ProjectSummary {
         root: p.root.display().to_string(),
-        name: p
-            .settings
-            .as_ref()
-            .and_then(|s| s.value.root_project_name.clone()),
+        name: p.name(),
         kind: p.kind,
         kotlin: p.kotlin_version().map(|v| v.to_string()),
         gradle: p.gradle_version().map(|v| v.to_string()),
         agp: p.agp_version().map(|v| v.to_string()),
         compose_multiplatform: p.compose_mp_version().map(|v| v.to_string()),
+        ios_deployment_target: xcode::min_version(
+            p.ios_apps
+                .iter()
+                .filter_map(|a| a.pbxproj.as_ref())
+                .flat_map(|x| x.setting_values("IPHONEOS_DEPLOYMENT_TARGET")),
+        )
+        .map(|v| v.to_string()),
+        swift: xcode::min_version(
+            p.ios_apps
+                .iter()
+                .filter_map(|a| a.pbxproj.as_ref())
+                .flat_map(|x| x.setting_values("SWIFT_VERSION")),
+        )
+        .map(|v| v.to_string()),
+        ios_dependencies: {
+            let mut d: Vec<DependencyManager> = p
+                .ios_apps
+                .iter()
+                .flat_map(|a| a.dependency_managers())
+                .collect();
+            d.sort();
+            d.dedup();
+            d
+        },
         shared_ui: p.shared_ui.clone(),
         modules: p
             .modules

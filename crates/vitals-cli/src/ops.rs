@@ -131,11 +131,9 @@ pub fn clean(
     verbose: bool,
 ) -> Result<i32> {
     let project = Project::load(path)?;
+    let levels = CleanLevel::for_project(&project);
     let Some(level) = level else {
-        let targets: Vec<_> = CleanLevel::ALL
-            .iter()
-            .map(|l| clean::plan(&project, *l))
-            .collect();
+        let targets: Vec<_> = levels.iter().map(|l| clean::plan(&project, *l)).collect();
         if json {
             println!("{}", serde_json::to_string_pretty(&targets)?);
             return Ok(0);
@@ -150,7 +148,7 @@ pub fn clean(
                 "  {:<13} {:>8}  {}",
                 style::bold(t.level.name()),
                 human_size(t.bytes),
-                t.level.description()
+                t.level.description_for(&project)
             );
             println!(
                 "  {:<13} {:>8}  {} {}",
@@ -163,7 +161,21 @@ pub fn clean(
         return Ok(0);
     };
 
-    if level == CleanLevel::Project {
+    if !levels.contains(&level) {
+        let names: Vec<&str> = levels.iter().map(|l| l.name()).collect();
+        bail!(
+            "úroveň `{}` v tomhle projektu ({}) nedává smysl, použij: {}",
+            level.name(),
+            project.kind.label(),
+            names.join(", ")
+        );
+    }
+    if matches!(level, CleanLevel::DerivedData | CleanLevel::SpmCache) {
+        if let Some(code) = macos_required(&format!("`vitals clean {}`", level.name())) {
+            return Ok(code);
+        }
+    }
+    if level.uses_gradle(&project) {
         build::install_ctrlc();
         return build::run_and_report(&project.root, &["clean".to_string()], "clean", verbose);
     }
@@ -218,18 +230,107 @@ pub struct IosArgs<'a> {
     pub no_check: bool,
 }
 
-/// `vitals run ios`: xcodebuild pro simulátor, instalace a spuštění.
-pub fn run_ios(path: &Path, args: IosArgs) -> Result<i32> {
+/// Název systému pro hlášky.
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "macOS",
+        other => other,
+    }
+}
+
+/// iOS příkazy (xcodebuild, simulátor) potřebují macOS. Jinde vypíše informační
+/// hlášku a vrátí exit code, se kterým příkaz skončí. Na macOS vrátí `None`.
+pub fn macos_required(what: &str) -> Option<i32> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    eprintln!(
+        "{} {what} potřebuje macOS s Xcode. Tady běží {}, takže nic nespouštím.",
+        style::cyan("ℹ"),
+        os_name()
+    );
+    eprintln!(
+        "  {}",
+        style::dim("Bez Macu funguje `vitals check` (statické kontroly i pro iOS) a `vitals lint ios`, pokud je nainstalovaný SwiftLint.")
+    );
+    Some(1)
+}
+
+/// Načte projekt a ověří, že má iOS část a že běží na macOS.
+/// `Err` = chyba, `Ok(Err(code))` = skončit s kódem (informační hláška už je venku).
+fn load_ios(
+    path: &Path,
+    command: &str,
+) -> Result<std::result::Result<(Project, vitals_core::Config), i32>> {
     let (project, config) = build::load(path)?;
     if !project.has_ios() {
         bail!(
-            "projekt ({}) nemá iOS část, `vitals run ios` tu nemá co spustit",
+            "projekt ({}) nemá iOS část, `{command}` tu nemá co spustit",
             project.kind.label()
         );
     }
-    if !cfg!(target_os = "macos") {
-        bail!("`vitals run ios` funguje jen na macOS (potřebuje Xcode a simulátor)");
+    if let Some(code) = macos_required(&format!("`{command}`")) {
+        return Ok(Err(code));
     }
+    Ok(Ok((project, config)))
+}
+
+/// `vitals test` a `vitals build` pro iOS aplikaci přes xcodebuild (čistý iOS projekt).
+pub fn xcode(path: &Path, action: ios::XcodeAction, args: IosArgs) -> Result<i32> {
+    let command = match action {
+        ios::XcodeAction::Test => "vitals test",
+        _ => "vitals build",
+    };
+    let (project, config) = match load_ios(path, command)? {
+        Ok(pc) => pc,
+        Err(code) => return Ok(code),
+    };
+    if !args.no_check {
+        build::quick_check(&project, &config);
+    }
+    let plan =
+        ios::plan_ios(&project, &config, args.scheme, args.release).map_err(anyhow::Error::msg)?;
+    let sim = if action == ios::XcodeAction::Test {
+        let sims = ios::list_simulators().map_err(anyhow::Error::msg)?;
+        let wanted = args.simulator.or(config.run.ios_simulator.as_deref());
+        let sim = ios::choose_simulator(&sims, wanted).map_err(anyhow::Error::msg)?;
+        eprintln!(
+            "{} {} ({})",
+            style::dim("Simulátor:"),
+            sim.name,
+            sim.runtime.replace('-', ".").replacen('.', " ", 1)
+        );
+        Some(sim)
+    } else {
+        None
+    };
+    let xc_args = plan.args_for(action, sim.as_ref());
+    let mut cmd = std::process::Command::new("xcodebuild");
+    cmd.args(&xc_args)
+        .current_dir(plan.container.workdir(&project.root));
+    build::install_ctrlc();
+    build::run_job(
+        &project.root,
+        Job::Process {
+            cmd: Box::new(cmd),
+            display: format!("xcodebuild {}", xc_args.join(" ")),
+        },
+        match action {
+            ios::XcodeAction::Test => "test-ios",
+            _ => "build-ios",
+        },
+        args.verbose,
+    )
+}
+
+/// `vitals run ios`: xcodebuild pro simulátor, instalace a spuštění.
+pub fn run_ios(path: &Path, args: IosArgs) -> Result<i32> {
+    let (project, config) = match load_ios(path, "vitals run ios")? {
+        Ok(pc) => pc,
+        Err(code) => return Ok(code),
+    };
     if !args.no_check {
         build::quick_check(&project, &config);
     }
@@ -248,7 +349,8 @@ pub fn run_ios(path: &Path, args: IosArgs) -> Result<i32> {
 
     let xc_args = plan.xcodebuild_args(&sim);
     let mut cmd = std::process::Command::new("xcodebuild");
-    cmd.args(&xc_args).current_dir(&project.root);
+    cmd.args(&xc_args)
+        .current_dir(plan.container.workdir(&project.root));
     build::install_ctrlc();
     let code = build::run_job(
         &project.root,

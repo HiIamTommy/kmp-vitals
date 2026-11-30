@@ -1,7 +1,9 @@
-//! `vitals run ios`: build v Xcode, instalace a spuštění v simulátoru (jen macOS).
+//! iOS přes `xcodebuild` (jen macOS): `vitals run ios`, a u čistého iOS projektu také
+//! `vitals test` a `vitals build`.
 //!
-//! Framework z KMP modulu postaví build fáze Xcode projektu (`embedAndSignAppleFrameworkForXcode`),
-//! takže `xcodebuild` s cílem simulátoru postaví i Kotlin část, a to jen pro jeho architekturu.
+//! V KMP projektu postaví framework z Kotlinu build fáze Xcode projektu
+//! (`embedAndSignAppleFrameworkForXcode`), takže `xcodebuild` s cílem simulátoru postaví
+//! i Kotlin část, a to jen pro jeho architekturu.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -97,55 +99,87 @@ pub fn choose_simulator(sims: &[Simulator], wanted: Option<&str>) -> Result<Simu
         })
 }
 
-/// Xcode projekt nebo workspace (CocoaPods) iOS aplikace.
+/// Xcode projekt, workspace (CocoaPods) nebo Swift package iOS aplikace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XcodeContainer {
     Project(PathBuf),
     Workspace(PathBuf),
+    /// Složka s `Package.swift` (relativně ke kořeni). `xcodebuild` se spouští v ní.
+    Package {
+        dir: PathBuf,
+        name: Option<String>,
+    },
 }
 
 impl XcodeContainer {
-    pub fn args(&self) -> [String; 2] {
+    pub fn args(&self) -> Vec<String> {
         match self {
-            XcodeContainer::Project(p) => ["-project".into(), p.display().to_string()],
-            XcodeContainer::Workspace(p) => ["-workspace".into(), p.display().to_string()],
+            XcodeContainer::Project(p) => vec!["-project".into(), p.display().to_string()],
+            XcodeContainer::Workspace(p) => vec!["-workspace".into(), p.display().to_string()],
+            XcodeContainer::Package { .. } => Vec::new(),
         }
     }
 
-    fn path(&self) -> &Path {
+    /// Složka, ve které se `xcodebuild` spouští.
+    pub fn workdir(&self, root: &Path) -> PathBuf {
         match self {
-            XcodeContainer::Project(p) | XcodeContainer::Workspace(p) => p,
+            XcodeContainer::Package { dir, .. } => root.join(dir),
+            _ => root.to_path_buf(),
         }
     }
 
-    /// Výchozí schéma: název projektu/workspace bez přípony (tak ho pojmenuje KMP wizard).
+    /// Výchozí schéma: název projektu/workspace bez přípony (tak ho pojmenuje KMP wizard
+    /// i nový projekt v Xcode), u Swift package jeho název.
     pub fn default_scheme(&self) -> String {
-        self.path()
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "iosApp".into())
+        let stem = |p: &Path| {
+            p.file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "iosApp".into())
+        };
+        match self {
+            XcodeContainer::Project(p) | XcodeContainer::Workspace(p) => stem(p),
+            XcodeContainer::Package { dir, name } => name.clone().unwrap_or_else(|| stem(dir)),
+        }
     }
 }
 
-/// Najde Xcode projekt. Workspace má přednost (CocoaPods ho vyžaduje).
+/// Najde Xcode projekt. Workspace má přednost (CocoaPods ho vyžaduje), Swift package
+/// se použije, jen když Xcode projekt chybí.
 pub fn find_container(project: &Project) -> Result<XcodeContainer, String> {
     for app in &project.ios_apps {
-        let dir = project.root.join(&app.dir);
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            let mut names: Vec<String> = rd
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            if let Some(ws) = names.iter().find(|n| n.ends_with(".xcworkspace")) {
-                return Ok(XcodeContainer::Workspace(app.dir.join(ws)));
-            }
+        if let Some(ws) = &app.workspace {
+            return Ok(XcodeContainer::Workspace(ws.clone()));
         }
         if let Some(p) = &app.xcodeproj {
             return Ok(XcodeContainer::Project(p.clone()));
         }
+        if let Some(pk) = &app.package {
+            return Ok(XcodeContainer::Package {
+                dir: app.dir.clone(),
+                name: pk.name.clone(),
+            });
+        }
     }
-    Err("projekt nemá iOS aplikaci (složku s .xcodeproj, typicky iosApp)".into())
+    Err("projekt nemá iOS aplikaci (složku s .xcodeproj, .xcworkspace nebo Package.swift)".into())
+}
+
+/// Co má `xcodebuild` udělat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XcodeAction {
+    /// Build pro konkrétní simulátor (před spuštěním aplikace).
+    Run,
+    /// `xcodebuild test` na simulátoru.
+    Test,
+    /// Build pro obecný simulátor (bez spouštění a bez podepisování).
+    Build,
+}
+
+/// Cíl `-destination`.
+pub fn destination(action: XcodeAction, sim: Option<&Simulator>) -> String {
+    match (action, sim) {
+        (XcodeAction::Build, _) | (_, None) => "generic/platform=iOS Simulator".into(),
+        (_, Some(s)) => format!("id={}", s.udid),
+    }
 }
 
 /// Co přesně `vitals run ios` udělá.
@@ -180,18 +214,39 @@ pub fn plan_ios(
 impl IosPlan {
     /// Argumenty pro `xcodebuild ... build` se simulátorem jako cílem.
     pub fn xcodebuild_args(&self, sim: &Simulator) -> Vec<String> {
-        let mut args: Vec<String> = self.container.args().to_vec();
+        self.args_for(XcodeAction::Run, Some(sim))
+    }
+
+    /// Argumenty pro `xcodebuild` pro danou akci.
+    pub fn args_for(&self, action: XcodeAction, sim: Option<&Simulator>) -> Vec<String> {
+        let mut args: Vec<String> = self.container.args();
+        // U Swift package je workdir jeho složka, derived data ale patří do kořene projektu.
+        let derived = match &self.container {
+            XcodeContainer::Package { dir, .. } if !dir.as_os_str().is_empty() => {
+                let up: PathBuf = dir.components().map(|_| "..").collect();
+                up.join(&self.derived_data)
+            }
+            _ => self.derived_data.clone(),
+        };
         args.extend([
             "-scheme".into(),
             self.scheme.clone(),
             "-configuration".into(),
             self.configuration.clone(),
             "-destination".into(),
-            format!("id={}", sim.udid),
+            destination(action, sim),
             "-derivedDataPath".into(),
-            self.derived_data.display().to_string(),
-            "build".into(),
+            derived.display().to_string(),
         ]);
+        match action {
+            XcodeAction::Run => args.push("build".into()),
+            XcodeAction::Test => args.push("test".into()),
+            XcodeAction::Build => {
+                // Pro simulátor se podepisovat nemusí a bez týmu by build spadl.
+                args.push("CODE_SIGNING_ALLOWED=NO".into());
+                args.push("build".into());
+            }
+        }
         args
     }
 
@@ -282,6 +337,60 @@ pub fn install_and_launch(sim: &Simulator, app: &Path, bundle_id: &str) -> Resul
 mod tests {
     use super::*;
 
+    fn fixture(name: &str) -> Project {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(name);
+        Project::load(&root).unwrap()
+    }
+
+    #[test]
+    fn plans_pure_ios_project() {
+        let project = fixture("ios-only");
+        let plan = plan_ios(&project, &Config::default(), None, true).unwrap();
+        assert_eq!(
+            plan.container,
+            XcodeContainer::Project(PathBuf::from("Notes.xcodeproj"))
+        );
+        assert_eq!(plan.scheme, "Notes");
+        let mut args = plan.args_for(XcodeAction::Build, None);
+        // xcodebuild běží jen na macOS; na Windows má cesta v testu zpětná lomítka.
+        args[9] = args[9].replace('\\', "/");
+        assert_eq!(
+            args,
+            [
+                "-project",
+                "Notes.xcodeproj",
+                "-scheme",
+                "Notes",
+                "-configuration",
+                "Release",
+                "-destination",
+                "generic/platform=iOS Simulator",
+                "-derivedDataPath",
+                ".vitals/ios-build",
+                "CODE_SIGNING_ALLOWED=NO",
+                "build"
+            ]
+            .map(String::from)
+        );
+    }
+
+    #[test]
+    fn swift_package_container() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Package.swift"),
+            "// swift-tools-version:5.9\nlet package = Package(\n    name: \"Kit\"\n)\n",
+        )
+        .unwrap();
+        let project = Project::load(dir.path()).unwrap();
+        let plan = plan_ios(&project, &Config::default(), None, false).unwrap();
+        assert_eq!(plan.scheme, "Kit");
+        assert_eq!(plan.container.workdir(&project.root), project.root);
+        assert_eq!(plan.args_for(XcodeAction::Test, None)[0], "-scheme");
+    }
+
     const SIMCTL: &str = r#"{
   "devices": {
     "com.apple.CoreSimulator.SimRuntime.iOS-17-5": [
@@ -335,6 +444,12 @@ mod tests {
         assert_eq!(args[0], "-project");
         assert!(args.contains(&"id=B".to_string()));
         assert_eq!(args.last().unwrap(), "build");
+
+        let test = plan.args_for(XcodeAction::Test, Some(&sim));
+        assert_eq!(test.last().unwrap(), "test");
+        let build = plan.args_for(XcodeAction::Build, None);
+        assert!(build.contains(&"generic/platform=iOS Simulator".to_string()));
+        assert!(build.contains(&"CODE_SIGNING_ALLOWED=NO".to_string()));
         assert!(plan
             .products_dir(&project.root)
             .ends_with("Build/Products/Debug-iphonesimulator"));

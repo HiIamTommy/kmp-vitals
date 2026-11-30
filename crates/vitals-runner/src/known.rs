@@ -60,7 +60,7 @@ pub const KNOWN_FAILURES: &[KnownFailure] = &[
     KnownFailure {
         id: "RUN-006",
         title: "Chybí Xcode nebo command line tools",
-        pattern: r"xcrun: error|xcode-select: error|unable to find utility \S+, not a developer tool|Xcode (?:is )?not (?:found|installed)|xcodebuild: error",
+        pattern: r"xcrun: error|xcode-select: error|unable to find utility \S+, not a developer tool|Xcode (?:is )?not (?:found|installed)|requires Xcode, but active developer directory",
         why: "Kotlin/Native pro iOS potřebuje nainstalovaný Xcode a vybraný developer directory.",
         fix: "Nainstaluj Xcode z App Store, pak spusť `sudo xcode-select --switch /Applications/Xcode.app` a `xcodebuild -runFirstLaunch`. Stav stroje ukáže `kdoctor`.",
         docs: Some("https://github.com/Kotlin/kdoctor"),
@@ -104,6 +104,54 @@ pub const KNOWN_FAILURES: &[KnownFailure] = &[
         why: "Pro instalaci aplikace musí běžet emulátor nebo být připojený telefon s povoleným USB laděním.",
         fix: "Spusť emulátor (Android Studio → Device Manager, nebo `emulator -avd <název>`) nebo připoj telefon. `adb devices` ukáže, co je připojené.",
         docs: Some("https://developer.android.com/studio/run/emulator"),
+    },
+    KnownFailure {
+        id: "RUN-012",
+        title: "Simulátor pro tento cíl není k dispozici",
+        pattern: r"Unable to find a destination matching the provided destination specifier|iOS \d+(?:\.\d+)* is not installed|Unable to boot the Simulator",
+        why: "xcodebuild nenašel simulátor nebo runtime iOS, pro který má stavět.",
+        fix: "V Xcode → Settings → Components doinstaluj runtime iOS. `xcrun simctl list devices available` ukáže dostupné simulátory, vybrat jde přes `--simulator`.",
+        docs: Some("https://developer.apple.com/documentation/xcode/installing-additional-simulator-runtimes"),
+    },
+    KnownFailure {
+        id: "RUN-013",
+        title: "Chybí podepisování",
+        pattern: r#"Signing for "(?P<target>[^"]+)" requires a development team|No signing certificate|No profiles for '[^']+' were found"#,
+        why: "Target potřebuje podepsat, ale v projektu není vybraný tým nebo certifikát.",
+        fix: "V Xcode → target → Signing & Capabilities vyber tým. Pro simulátor stačí `vitals build` (staví s CODE_SIGNING_ALLOWED=NO).",
+        docs: Some("https://developer.apple.com/documentation/xcode/sharing-your-teams-signing-certificates"),
+    },
+    KnownFailure {
+        id: "RUN-014",
+        title: "Sandbox zablokoval skript v build fázi",
+        pattern: r"Sandbox: \S+\(\d+\) deny\(1\) file-(?:read|write)",
+        why: "Se zapnutým User Script Sandboxing smí skript v build fázi sahat jen na deklarované vstupy a výstupy. Typicky to shodí fázi s ./gradlew nebo SwiftLintem.",
+        fix: "V Build Settings nastav User Script Sandboxing na No (ENABLE_USER_SCRIPT_SANDBOXING = NO), nebo skriptu doplň Input/Output Files.",
+        docs: Some("https://developer.apple.com/documentation/xcode/build-settings-reference#User-Script-Sandboxing"),
+    },
+    KnownFailure {
+        id: "RUN-015",
+        title: "CocoaPods nejsou nainstalované",
+        pattern: r"The sandbox is not in sync with the Podfile\.lock|Unable to open base configuration reference file .*Pods-|pod: command not found",
+        why: "Složka Pods neodpovídá Podfile.lock, nebo CocoaPods vůbec neproběhly.",
+        fix: "Spusť `pod install` ve složce s Podfile (CocoaPods se instalují `brew install cocoapods`) a projekt pak otevírej přes .xcworkspace.",
+        docs: Some("https://guides.cocoapods.org/using/using-cocoapods.html"),
+    },
+    KnownFailure {
+        id: "RUN-016",
+        title: "SPM balíčky nejdou vyřešit",
+        pattern: r"Could not resolve package dependencies|Failed to resolve dependencies|package .* is required using a revision-based requirement",
+        why: "Swift Package Manager nestáhl nebo nesladil závislosti (síť, smazaná verze, konflikt verzí).",
+        fix: "Spusť `xcodebuild -resolvePackageDependencies`, případně smaž cache `vitals clean spm-cache` a Package.resolved nech vytvořit znovu.",
+        docs: Some("https://developer.apple.com/documentation/xcode/adding-package-dependencies-to-your-app"),
+    },
+    KnownFailure {
+        id: "RUN-017",
+        title: "Schéma neexistuje",
+        pattern: r#"does not contain a scheme named "(?P<scheme>[^"]+)"|scheme "(?P<scheme2>[^"]+)" is not currently configured"#,
+        why: "Vitals bere jako výchozí schéma název Xcode projektu. Projekt ale má jiné, nebo není sdílené.",
+        fix: "Zadej schéma přes `--scheme <název>` nebo `[run] ios-scheme` ve vitals.toml. `xcodebuild -list` vypíše dostupná. Ať ho vidí i CI, zaškrtni u něj v Xcode Manage Schemes → Shared.",
+        docs: None,
     },
 ];
 
@@ -183,6 +231,12 @@ mod tests {
             ("RUN-009", "Could not connect to Kotlin compile daemon"),
             ("RUN-010", "ContentView.swift:2:8: error: No such module 'Shared'"),
             ("RUN-011", "com.android.builder.testing.api.DeviceException: No connected devices!"),
+            ("RUN-012", "xcodebuild: error: Unable to find a destination matching the provided destination specifier:"),
+            ("RUN-013", "error: Signing for \"Notes\" requires a development team. Select a development team in the Signing & Capabilities editor."),
+            ("RUN-014", "Sandbox: rsync.samba(1234) deny(1) file-write-create /Users/me/App/build"),
+            ("RUN-015", "error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation."),
+            ("RUN-016", "xcodebuild: error: Could not resolve package dependencies:"),
+            ("RUN-017", "xcodebuild: error: The project named \"Notes\" does not contain a scheme named \"Foo\"."),
         ];
         for (id, line) in cases {
             let f = first(line).unwrap_or_else(|| panic!("{id} nenašel: {line}"));

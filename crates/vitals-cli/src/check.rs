@@ -61,6 +61,16 @@ fn print_report(r: &Report) {
     if let Some(v) = &p.compose_multiplatform {
         versions.push(format!("Compose MP {v}"));
     }
+    if let Some(v) = &p.ios_deployment_target {
+        versions.push(format!("iOS {v}+"));
+    }
+    if let Some(v) = &p.swift {
+        versions.push(format!("Swift {v}"));
+    }
+    if !p.ios_dependencies.is_empty() {
+        let names: Vec<&str> = p.ios_dependencies.iter().map(|d| d.label()).collect();
+        versions.push(names.join(" + "));
+    }
     let name = p.name.clone().unwrap_or_else(|| p.root.clone());
     println!(
         "{} {}",
@@ -163,7 +173,7 @@ pub fn list_rules(json: bool) {
                     "why": m.why,
                     "docs": m.docs,
                     "fast": m.fast,
-                    "kmp_only": m.kmp_only,
+                    "scope": m.scope,
                 })
             })
             .collect();
@@ -178,11 +188,10 @@ pub fn list_rules(json: bool) {
             m.area.as_str(),
             style::severity_badge(m.severity),
             m.title,
-            if m.kmp_only {
-                style::dim(" (jen KMP)")
-            } else {
-                String::new()
-            }
+            m.scope
+                .label()
+                .map(|l| style::dim(&format!(" ({l})")))
+                .unwrap_or_default()
         );
     }
 }
