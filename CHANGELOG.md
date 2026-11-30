@@ -15,3 +15,4 @@ První vydání.
 - `vitals lint [android|ios]`: Android Lint, SwiftLint, detekt, ktlint a Spotless dohromady.
 - `vitals daemons` a `vitals clean`: přehled a úklid Gradle/Kotlin daemonů a cache.
 - Automatická detekce sdíleného UI (Compose Multiplatform).
+- Podpora čistě androidích projektů (bez KMP).
