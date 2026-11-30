@@ -1,4 +1,4 @@
-//! Model Gradle projektu (KMP nebo čistý Android) sestavený ze statických souborů.
+//! Model projektu (KMP, čistý Android nebo čistý iOS) sestavený ze statických souborů.
 //!
 //! Model se sestaví jednou a všechna pravidla nad ním jen čtou.
 
@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::gradle::{self, BuildScript, Properties, Settings, VersionCatalog};
 use crate::ui::{detect_shared_ui, SharedUi};
 use crate::version::Version;
+use crate::xcode::{self, DependencyManager, PbxProj, SwiftPackage};
 
 pub const WRAPPER_JAR: &str = "gradle/wrapper/gradle-wrapper.jar";
 pub const KMP_PLUGIN: &str = "org.jetbrains.kotlin.multiplatform";
@@ -27,10 +28,8 @@ pub const KOTLIN_JVM_PLUGIN: &str = "org.jetbrains.kotlin.jvm";
 pub enum LoadError {
     #[error("{0} není adresář")]
     NotADirectory(PathBuf),
-    #[error("v {0} ani v nadřazených složkách není settings.gradle(.kts), nejde o Gradle projekt")]
+    #[error("v {0} ani v nadřazených složkách není Gradle projekt (settings.gradle(.kts)) ani iOS projekt (.xcodeproj, .xcworkspace nebo Package.swift)")]
     NotGradleProject(PathBuf),
-    #[error("{0} vypadá jako čistý iOS projekt ({1}) bez Gradle. Ten Vitals zatím nepodporuje, umí KMP a čisté Android projekty. Podpora čistého iOS je v plánu (docs/PLAN.md, část Typy projektů).")]
-    IosOnlyProject(PathBuf, String),
     #[error("nejde přečíst {path}: {source}")]
     Io {
         path: PathBuf,
@@ -80,6 +79,8 @@ pub enum ProjectKind {
     Android,
     /// Jiný Gradle projekt (JVM knihovna, backend). Vitals umí jen obecné Gradle kontroly.
     Gradle,
+    /// Čistý iOS: bez Gradle, jen Xcode projekt, workspace nebo Swift package.
+    Ios,
 }
 
 impl ProjectKind {
@@ -88,6 +89,7 @@ impl ProjectKind {
             ProjectKind::Multiplatform => "Kotlin Multiplatform",
             ProjectKind::Android => "čistý Android",
             ProjectKind::Gradle => "Gradle (bez Androidu a KMP)",
+            ProjectKind::Ios => "čistý iOS",
         }
     }
 }
@@ -137,11 +139,61 @@ impl SourceSet {
     }
 }
 
+/// iOS aplikace: složka s Xcode projektem (v KMP typicky `iosApp`, v čistém iOS kořen).
 #[derive(Debug, Clone, Serialize)]
 pub struct IosApp {
+    /// Složka relativně ke kořeni projektu (prázdná cesta = kořen).
     pub dir: PathBuf,
     pub xcodeproj: Option<PathBuf>,
+    /// `.xcworkspace` (CocoaPods ho vyžaduje). Workspace uvnitř `.xcodeproj` se nepočítá.
+    pub workspace: Option<PathBuf>,
     pub swift_files: Vec<PathBuf>,
+    #[serde(skip)]
+    pub pbxproj: Option<PbxProj>,
+    /// `project.pbxproj` relativně ke kořeni.
+    pub pbxproj_path: Option<PathBuf>,
+    pub package: Option<SwiftPackage>,
+    pub package_resolved: Option<PathBuf>,
+    pub podfile: Option<PathBuf>,
+    pub podfile_lock: Option<PathBuf>,
+    pub cartfile: Option<PathBuf>,
+    /// Sdílená schémata z projektu i workspace.
+    pub schemes: Vec<String>,
+}
+
+impl IosApp {
+    pub fn dependency_managers(&self) -> Vec<DependencyManager> {
+        let mut out = Vec::new();
+        let spm = self
+            .pbxproj
+            .as_ref()
+            .is_some_and(|p| !p.packages.is_empty())
+            || self
+                .package
+                .as_ref()
+                .is_some_and(|p| !p.dependency_lines.is_empty())
+            || self.package_resolved.is_some();
+        if spm {
+            out.push(DependencyManager::Spm);
+        }
+        if self.podfile.is_some() {
+            out.push(DependencyManager::CocoaPods);
+        }
+        if self.cartfile.is_some() {
+            out.push(DependencyManager::Carthage);
+        }
+        out
+    }
+
+    /// Název aplikace: Xcode projekt, workspace, nebo název Swift package.
+    pub fn name(&self) -> Option<String> {
+        self.xcodeproj
+            .as_ref()
+            .or(self.workspace.as_ref())
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .or_else(|| self.package.as_ref().and_then(|p| p.name.clone()))
+    }
 }
 
 impl Module {
@@ -207,10 +259,10 @@ impl Project {
         let root = match Self::find_root(start) {
             Some(root) => root,
             None => {
-                return Err(match detect_ios_only(start) {
-                    Some(what) => LoadError::IosOnlyProject(start.to_path_buf(), what),
-                    None => LoadError::NotGradleProject(start.to_path_buf()),
-                })
+                return match find_ios_root(start) {
+                    Some(root) => Ok(Self::load_ios(root)),
+                    None => Err(LoadError::NotGradleProject(start.to_path_buf())),
+                }
             }
         };
 
@@ -255,7 +307,7 @@ impl Project {
             )?);
         }
 
-        let ios_apps = find_ios_apps(&root);
+        let ios_apps = find_ios_apps(&root, false);
         let mut project = Project {
             has_gradlew: root.join("gradlew").is_file(),
             has_gradlew_bat: root.join("gradlew.bat").is_file(),
@@ -273,6 +325,38 @@ impl Project {
         project.kind = detect_kind(&project.modules);
         project.shared_ui = detect_shared_ui(&project);
         Ok(project)
+    }
+
+    /// Čistý iOS projekt: žádný Gradle, jen iOS aplikace v kořeni.
+    fn load_ios(root: PathBuf) -> Project {
+        let ios_apps = find_ios_apps(&root, true);
+        Project {
+            root,
+            settings: None,
+            gradle_properties: None,
+            wrapper_properties: None,
+            catalog: None,
+            has_gradlew: false,
+            has_gradlew_bat: false,
+            has_wrapper_jar: false,
+            modules: Vec::new(),
+            ios_apps,
+            shared_ui: SharedUi::default(),
+            kind: ProjectKind::Ios,
+        }
+    }
+
+    /// Jde o Gradle projekt (KMP, Android, jiný)? Čistý iOS ne.
+    pub fn is_gradle(&self) -> bool {
+        self.kind != ProjectKind::Ios
+    }
+
+    /// Název projektu: `rootProject.name`, u čistého iOS název Xcode projektu.
+    pub fn name(&self) -> Option<String> {
+        self.settings
+            .as_ref()
+            .and_then(|s| s.value.root_project_name.clone())
+            .or_else(|| self.ios_apps.first().and_then(IosApp::name))
     }
 
     pub fn module(&self, path: &str) -> Option<&Module> {
@@ -492,20 +576,30 @@ fn detect_kind(modules: &[Module]) -> ProjectKind {
     }
 }
 
-/// Pozná složku s čistým iOS projektem (Xcode projekt, workspace nebo Swift package),
-/// aby chyba „není Gradle projekt“ řekla, o co jde. Vrací popis nalezeného souboru.
-fn detect_ios_only(start: &Path) -> Option<String> {
-    let mut names: Vec<String> = fs::read_dir(start)
-        .ok()?
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
-        .iter()
-        .find(|n| n.ends_with(".xcworkspace") || n.ends_with(".xcodeproj"))
-        .or_else(|| names.iter().find(|n| *n == "Package.swift"))
-        .cloned()
+/// Je ve složce iOS projekt (Xcode projekt, workspace nebo Swift package)?
+fn is_ios_dir(dir: &Path) -> bool {
+    dir.join("Package.swift").is_file()
+        || fs::read_dir(dir).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                n.ends_with(".xcodeproj") || n.ends_with(".xcworkspace")
+            })
+        })
+}
+
+/// Kořen čistého iOS projektu: `start` nebo nejbližší nadřazená složka s Xcode
+/// projektem nebo `Package.swift`.
+fn find_ios_root(start: &Path) -> Option<PathBuf> {
+    let mut dir = simplify_path(start.canonicalize().ok()?);
+    loop {
+        if is_ios_dir(&dir) {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
 }
 
 /// Zkratky pluginů (`kotlin-android`, `com.android.application`) na plné ID.
@@ -529,6 +623,10 @@ const SKIP_DIRS: &[&str] = &[
     ".vitals",
     "Pods",
     "DerivedData",
+    // SPM a Carthage si sem stahují závislosti.
+    ".build",
+    "Carthage",
+    ".swiftpm",
 ];
 
 fn find_source_sets(root: &Path, module_dir: &Path) -> BTreeMap<String, SourceSet> {
@@ -587,8 +685,12 @@ pub fn walk_files(root: &Path, rel_dir: &Path, f: &mut dyn FnMut(&Path)) {
     }
 }
 
-fn find_ios_apps(root: &Path) -> Vec<IosApp> {
+fn find_ios_apps(root: &Path, include_root: bool) -> Vec<IosApp> {
     let mut apps = Vec::new();
+    if include_root {
+        apps.push(load_ios_app(root, PathBuf::new()));
+        return apps;
+    }
     let Ok(entries) = fs::read_dir(root) else {
         return apps;
     };
@@ -602,30 +704,86 @@ fn find_ios_apps(root: &Path) -> Vec<IosApp> {
         if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
             continue;
         }
-        let rel = PathBuf::from(&name);
-        let xcodeproj = fs::read_dir(root.join(&rel)).ok().and_then(|rd| {
-            rd.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .find(|n| n.ends_with(".xcodeproj"))
-                .map(|n| rel.join(n))
-        });
-        let looks_like_ios = xcodeproj.is_some() || name.eq_ignore_ascii_case("iosApp");
-        if !looks_like_ios {
-            continue;
+        let looks_like_ios = name.eq_ignore_ascii_case("iosApp") || {
+            let abs = root.join(&name);
+            fs::read_dir(&abs).is_ok_and(|rd| {
+                rd.flatten().any(|e| {
+                    let n = e.file_name();
+                    let n = n.to_string_lossy();
+                    n.ends_with(".xcodeproj") || n.ends_with(".xcworkspace")
+                })
+            })
+        };
+        if looks_like_ios {
+            apps.push(load_ios_app(root, PathBuf::from(&name)));
         }
-        let mut swift_files = Vec::new();
-        walk_files(root, &rel, &mut |p| {
-            if p.extension().is_some_and(|e| e == "swift") {
-                swift_files.push(p.to_path_buf());
-            }
-        });
-        apps.push(IosApp {
-            dir: rel,
-            xcodeproj,
-            swift_files,
-        });
     }
     apps
+}
+
+fn load_ios_app(root: &Path, rel: PathBuf) -> IosApp {
+    let abs = root.join(&rel);
+    let mut names: Vec<String> = fs::read_dir(&abs)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    // Pods.xcodeproj leží v Pods/, takže sem nepatří.
+    let xcodeproj = names
+        .iter()
+        .find(|n| n.ends_with(".xcodeproj"))
+        .map(|n| rel.join(n));
+    let workspace = names
+        .iter()
+        .find(|n| n.ends_with(".xcworkspace"))
+        .map(|n| rel.join(n));
+    let file = |name: &str| {
+        let p = rel.join(name);
+        root.join(&p).is_file().then_some(p)
+    };
+
+    let pbxproj_path = xcodeproj
+        .as_ref()
+        .map(|x| x.join("project.pbxproj"))
+        .filter(|p| root.join(p).is_file());
+    let pbxproj = pbxproj_path
+        .as_ref()
+        .and_then(|p| fs::read_to_string(root.join(p)).ok())
+        .map(|t| PbxProj::parse(&t));
+    let package = file("Package.swift").and_then(|p| {
+        let text = fs::read_to_string(root.join(&p)).ok()?;
+        Some(SwiftPackage::parse(p, &text))
+    });
+    let mut schemes = Vec::new();
+    for c in xcodeproj.iter().chain(workspace.iter()) {
+        schemes.extend(xcode::shared_schemes(&root.join(c)));
+    }
+    schemes.sort();
+    schemes.dedup();
+
+    let mut swift_files = Vec::new();
+    walk_files(root, &rel, &mut |p| {
+        if p.extension().is_some_and(|e| e == "swift") {
+            swift_files.push(p.to_path_buf());
+        }
+    });
+    IosApp {
+        package_resolved: xcode::find_package_resolved(&abs).map(|p| rel.join(p)),
+        podfile: file("Podfile"),
+        podfile_lock: file("Podfile.lock"),
+        cartfile: file("Cartfile"),
+        dir: rel,
+        xcodeproj,
+        workspace,
+        swift_files,
+        pbxproj,
+        pbxproj_path,
+        package,
+        schemes,
+    }
 }
 
 #[cfg(test)]

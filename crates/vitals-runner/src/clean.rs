@@ -17,15 +17,41 @@ pub enum CleanLevel {
     Konan,
     /// `~/.gradle/caches`: stažené závislosti a cache Gradle.
     GradleCache,
+    /// `~/Library/Developer/Xcode/DerivedData`: výstupy a indexy Xcode všech projektů.
+    DerivedData,
+    /// `~/Library/Caches/org.swift.swiftpm`: stažené Swift balíčky.
+    SpmCache,
 }
 
 impl CleanLevel {
-    pub const ALL: [CleanLevel; 4] = [
+    pub const ALL: [CleanLevel; 6] = [
         CleanLevel::Project,
         CleanLevel::BuildDirs,
         CleanLevel::Konan,
         CleanLevel::GradleCache,
+        CleanLevel::DerivedData,
+        CleanLevel::SpmCache,
     ];
+
+    /// Úrovně, které v daném projektu dávají smysl. Čistý iOS nemá Gradle,
+    /// čistý Android nemá Kotlin/Native ani Xcode.
+    pub fn for_project(project: &Project) -> Vec<CleanLevel> {
+        let ios = !project.ios_apps.is_empty();
+        CleanLevel::ALL
+            .into_iter()
+            .filter(|l| match l {
+                CleanLevel::Project => true,
+                CleanLevel::BuildDirs | CleanLevel::GradleCache => project.is_gradle(),
+                CleanLevel::Konan => project.is_multiplatform(),
+                CleanLevel::DerivedData | CleanLevel::SpmCache => ios,
+            })
+            .collect()
+    }
+
+    /// Maže se přes `./gradlew clean` (ne smazáním složek)?
+    pub fn uses_gradle(self, project: &Project) -> bool {
+        self == CleanLevel::Project && project.is_gradle()
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -33,7 +59,17 @@ impl CleanLevel {
             CleanLevel::BuildDirs => "build-dirs",
             CleanLevel::Konan => "konan",
             CleanLevel::GradleCache => "gradle-cache",
+            CleanLevel::DerivedData => "derived-data",
+            CleanLevel::SpmCache => "spm-cache",
         }
+    }
+
+    /// Popis pro daný projekt (`project` znamená u čistého iOS něco jiného).
+    pub fn description_for(self, project: &Project) -> &'static str {
+        if self == CleanLevel::Project && !project.is_gradle() {
+            return ".vitals/ios-build a DerivedData tohoto projektu (výstupy xcodebuild a Xcode)";
+        }
+        self.description()
     }
 
     pub fn description(self) -> &'static str {
@@ -43,6 +79,12 @@ impl CleanLevel {
             CleanLevel::Konan => "~/.konan: Kotlin/Native toolchain a cache pro iOS",
             CleanLevel::GradleCache => {
                 "~/.gradle/caches: stažené závislosti a cache Gradle (pro všechny projekty)"
+            }
+            CleanLevel::DerivedData => {
+                "~/Library/Developer/Xcode/DerivedData: výstupy a indexy Xcode (pro všechny projekty)"
+            }
+            CleanLevel::SpmCache => {
+                "~/Library/Caches/org.swift.swiftpm: stažené Swift balíčky (pro všechny projekty)"
             }
         }
     }
@@ -60,6 +102,10 @@ impl CleanLevel {
             CleanLevel::GradleCache => {
                 "všechny závislosti se znovu stáhnou a první build každého projektu bude pomalý"
             }
+            CleanLevel::DerivedData => {
+                "Xcode znovu postaví a zaindexuje každý projekt; pomáhá u podivných chyb buildu a indexu"
+            }
+            CleanLevel::SpmCache => "Swift balíčky se znovu stáhnou při dalším buildu",
         }
     }
 }
@@ -71,7 +117,7 @@ impl std::str::FromStr for CleanLevel {
             .into_iter()
             .find(|l| l.name() == s)
             .ok_or_else(|| {
-                format!("neznámá úroveň `{s}` (povolené: project, build-dirs, konan, gradle-cache)")
+                format!("neznámá úroveň `{s}` (povolené: project, build-dirs, konan, gradle-cache, derived-data, spm-cache)")
             })
     }
 }
@@ -119,6 +165,39 @@ pub fn dir_size(path: &Path) -> u64 {
     entries.flatten().map(|e| dir_size(&e.path())).sum()
 }
 
+/// `~/Library/Developer/Xcode/DerivedData` (existuje jen na macOS).
+pub fn derived_data_home() -> Option<PathBuf> {
+    home_dir().map(|h| h.join("Library/Developer/Xcode/DerivedData"))
+}
+
+pub fn spm_cache_home() -> Option<PathBuf> {
+    home_dir().map(|h| h.join("Library/Caches/org.swift.swiftpm"))
+}
+
+/// Výstupy xcodebuild a Xcode pro iOS aplikace projektu: `.vitals/ios-build` a
+/// `DerivedData/<Název>-<hash>`.
+fn ios_build_dirs(project: &Project) -> Vec<PathBuf> {
+    let mut dirs = vec![project.root.join(".vitals").join("ios-build")];
+    let names: Vec<String> = project.ios_apps.iter().filter_map(|a| a.name()).collect();
+    if let Some(dd) = derived_data_home() {
+        if let Ok(rd) = fs::read_dir(&dd) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                // Xcode pojmenuje složku `<Název>-<28 znaků hashe>`.
+                if names.iter().any(|name| {
+                    n.strip_prefix(name.as_str())
+                        .and_then(|rest| rest.strip_prefix('-'))
+                        .is_some_and(|hash| hash.len() >= 20 && !hash.contains('-'))
+                }) {
+                    dirs.push(e.path());
+                }
+            }
+        }
+    }
+    dirs.sort();
+    dirs.into_iter().filter(|d| d.is_dir()).collect()
+}
+
 fn project_build_dirs(project: &Project) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = project
         .modules
@@ -140,10 +219,19 @@ fn project_build_dirs(project: &Project) -> Vec<PathBuf> {
 /// Spočítá, co by která úroveň smazala.
 pub fn plan(project: &Project, level: CleanLevel) -> CleanTarget {
     let paths = match level {
+        CleanLevel::Project if !project.is_gradle() => ios_build_dirs(project),
         CleanLevel::Project => project
             .modules
             .iter()
             .map(|m| project.root.join(&m.dir).join("build"))
+            .filter(|d| d.is_dir())
+            .collect(),
+        CleanLevel::DerivedData => derived_data_home()
+            .into_iter()
+            .filter(|d| d.is_dir())
+            .collect(),
+        CleanLevel::SpmCache => spm_cache_home()
+            .into_iter()
             .filter(|d| d.is_dir())
             .collect(),
         CleanLevel::BuildDirs => project_build_dirs(project),
@@ -162,7 +250,7 @@ pub fn plan(project: &Project, level: CleanLevel) -> CleanTarget {
     }
 }
 
-/// Smaže složky cíle. `project` se nemaže tady, ale přes `./gradlew clean`.
+/// Smaže složky cíle. `project` v Gradle projektu se nemaže tady, ale přes `./gradlew clean`.
 pub fn delete(target: &CleanTarget) -> Result<(), String> {
     for p in &target.paths {
         if let Err(e) = fs::remove_dir_all(p) {
@@ -229,6 +317,60 @@ mod tests {
         assert!(!root.join("shared/build").exists());
         assert!(!root.join(".gradle").exists());
         assert!(root.join("settings.gradle.kts").exists());
+    }
+
+    #[test]
+    fn levels_per_project_kind() {
+        let fixture = |n: &str| {
+            Project::load(
+                &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures")
+                    .join(n),
+            )
+            .unwrap()
+        };
+        let names = |p: &Project| -> Vec<&str> {
+            CleanLevel::for_project(p)
+                .iter()
+                .map(|l| l.name())
+                .collect()
+        };
+        assert_eq!(
+            names(&fixture("compose-mp")),
+            [
+                "project",
+                "build-dirs",
+                "konan",
+                "gradle-cache",
+                "derived-data",
+                "spm-cache"
+            ]
+        );
+        assert_eq!(
+            names(&fixture("android-only")),
+            ["project", "build-dirs", "gradle-cache"]
+        );
+        let ios = fixture("ios-only");
+        assert_eq!(names(&ios), ["project", "derived-data", "spm-cache"]);
+        assert!(!CleanLevel::Project.uses_gradle(&ios));
+        assert!(CleanLevel::Project
+            .description_for(&ios)
+            .contains("ios-build"));
+    }
+
+    #[test]
+    fn ios_project_level_deletes_vitals_ios_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("App.xcodeproj")).unwrap();
+        fs::create_dir_all(root.join(".vitals/ios-build/Build")).unwrap();
+        fs::write(root.join(".vitals/ios-build/Build/x"), vec![0u8; 10]).unwrap();
+        let project = Project::load(root).unwrap();
+        let t = plan(&project, CleanLevel::Project);
+        assert_eq!(t.bytes, 10);
+        delete(&t).unwrap();
+        assert!(!root.join(".vitals/ios-build").exists());
+        assert!(root.join("App.xcodeproj").exists());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use regex::Regex;
 
 use super::{
     has_non_jvm_target, is_jvm_source_set, is_shared_source_set, resolved_dependencies, FnRule,
-    ResolvedDependency, Rule, RuleMeta,
+    ResolvedDependency, Rule, RuleMeta, RuleScope,
 };
 use crate::finding::{Area, Finding, Severity};
 use crate::project::Project;
@@ -26,7 +26,7 @@ const fn meta(
         why,
         docs,
         fast: true,
-        kmp_only: true,
+        scope: RuleScope::Kmp,
     }
 }
 

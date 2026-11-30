@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use vitals_core::{Area, Severity};
 
-/// Vitals: kontrola zdraví a jednodušší build Kotlin Multiplatform a Android projektů.
+/// Vitals: kontrola zdraví a jednodušší build Kotlin Multiplatform, Android a iOS projektů.
 #[derive(Parser)]
 #[command(name = "vitals", version, about)]
 struct Cli {
@@ -68,7 +68,7 @@ enum Command {
         exec: ExecArgs,
     },
     /// Spustí testy. Bez argumentu rychlé testy commonTest na JVM, v čistém Android projektu
-    /// unit testy (testDebugUnitTest).
+    /// unit testy (testDebugUnitTest), v čistém iOS projektu `xcodebuild test` (jen macOS).
     Test {
         #[arg(value_enum)]
         target: Option<TestTargetArg>,
@@ -77,13 +77,23 @@ enum Command {
         all: bool,
         #[arg(long, short)]
         module: Option<String>,
+        /// iOS: Xcode schéma. Výchozí je název Xcode projektu.
+        #[arg(long)]
+        scheme: Option<String>,
+        /// iOS: simulátor (název nebo UDID).
+        #[arg(long)]
+        simulator: Option<String>,
         #[command(flatten)]
         exec: ExecArgs,
     },
     /// Sestaví všechny targety (`assemble`), s --release jen release varianty.
+    /// V čistém iOS projektu `xcodebuild build` pro simulátor (jen macOS).
     Build {
         #[arg(long)]
         release: bool,
+        /// iOS: Xcode schéma. Výchozí je název Xcode projektu.
+        #[arg(long)]
+        scheme: Option<String>,
         #[command(flatten)]
         exec: ExecArgs,
     },
@@ -280,9 +290,38 @@ fn main() -> ExitCode {
             target,
             all,
             module,
+            scheme,
+            simulator,
             exec,
-        } => run_tests(&cli.project, target, all, module.as_deref(), exec),
-        Command::Build { release, exec } => build::load(&cli.project).and_then(|(p, c)| {
+        } => run_tests(
+            &cli.project,
+            TestOptions {
+                target,
+                all,
+                module: module.as_deref(),
+                scheme: scheme.as_deref(),
+                simulator: simulator.as_deref(),
+            },
+            exec,
+        ),
+        Command::Build {
+            release,
+            scheme,
+            exec,
+        } => build::load(&cli.project).and_then(|(p, c)| {
+            if !p.is_gradle() {
+                return ops::xcode(
+                    &cli.project,
+                    vitals_runner::ios::XcodeAction::Build,
+                    ops::IosArgs {
+                        scheme: scheme.as_deref(),
+                        simulator: None,
+                        release,
+                        verbose: exec.verbose,
+                        no_check: exec.no_check,
+                    },
+                );
+            }
             build::install_ctrlc();
             build::execute(
                 &p,
@@ -327,32 +366,69 @@ fn run_app(
         RunTargetArg::Ios => unreachable!("run ios má vlastní větev"),
     };
     let (project, config) = build::load(path)?;
+    if !project.is_gradle() {
+        anyhow::bail!(
+            "projekt ({}) nemá Gradle, `vitals run {}` tu nejde. Aplikaci spustíš přes `vitals run ios`.",
+            project.kind.label(),
+            match target {
+                RunTarget::Android => "android",
+                RunTarget::Desktop => "desktop",
+                RunTarget::Web => "web",
+            }
+        );
+    }
     let plan = vitals_runner::plan_run(&project, &config, target, module, release)?;
     build::install_ctrlc();
     build::execute(&project, &config, plan, &exec.into_options())
 }
 
-fn run_tests(
-    path: &std::path::Path,
+struct TestOptions<'a> {
     target: Option<TestTargetArg>,
     all: bool,
-    module: Option<&str>,
-    exec: ExecArgs,
-) -> anyhow::Result<i32> {
+    module: Option<&'a str>,
+    scheme: Option<&'a str>,
+    simulator: Option<&'a str>,
+}
+
+fn run_tests(path: &std::path::Path, o: TestOptions, exec: ExecArgs) -> anyhow::Result<i32> {
     use vitals_runner::TestTarget;
-    let target = match (target, all) {
+    let (project, config) = build::load(path)?;
+    if !project.is_gradle() {
+        if matches!(o.target, Some(TestTargetArg::Android)) {
+            anyhow::bail!(
+                "projekt ({}) nemá Android část, testy pro Android tu nejsou",
+                project.kind.label()
+            );
+        }
+        return ops::xcode(
+            path,
+            vitals_runner::ios::XcodeAction::Test,
+            ops::IosArgs {
+                scheme: o.scheme,
+                simulator: o.simulator,
+                release: false,
+                verbose: exec.verbose,
+                no_check: exec.no_check,
+            },
+        );
+    }
+    let target = match (o.target, o.all) {
         (_, true) | (Some(TestTargetArg::All), _) => TestTarget::All,
         (Some(TestTargetArg::Android), _) => TestTarget::Android,
         (Some(TestTargetArg::Ios), _) => {
-            if !cfg!(target_os = "macos") {
-                anyhow::bail!("testy pro iOS simulátor jdou spustit jen na macOS");
+            // Bez iOS části vrátí srozumitelnou chybu plan_test.
+            if project.has_ios() {
+                if let Some(code) =
+                    ops::macos_required("`vitals test ios` (testy na iOS simulátoru)")
+                {
+                    return Ok(code);
+                }
             }
             TestTarget::Ios
         }
         (None, false) => TestTarget::Default,
     };
-    let (project, config) = build::load(path)?;
-    let plan = vitals_runner::plan_test(&project, &config, target, module)?;
+    let plan = vitals_runner::plan_test(&project, &config, target, o.module)?;
     build::install_ctrlc();
     build::execute(&project, &config, plan, &exec.into_options())
 }

@@ -195,14 +195,138 @@ fn android_only_reports_general_problems() {
 }
 
 #[test]
-fn ios_only_folder_gets_specific_error() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("MyApp.xcodeproj")).unwrap();
-    let err = Project::load(dir.path()).unwrap_err().to_string();
-    assert!(err.contains("čistý iOS projekt (MyApp.xcodeproj)"), "{err}");
+fn ios_only_project_model() {
+    use vitals_core::xcode::DependencyManager;
+    use vitals_core::ProjectKind;
+    let p = Project::load(&fixture("ios-only")).unwrap();
+    assert_eq!(p.kind, ProjectKind::Ios);
+    assert!(!p.is_gradle());
+    assert!(p.has_ios());
+    assert!(p.modules.is_empty());
+    assert_eq!(p.name().as_deref(), Some("Notes"));
+    assert_eq!(p.ios_apps.len(), 1);
+    let app = &p.ios_apps[0];
+    assert_eq!(app.dir, PathBuf::new());
+    assert_eq!(app.xcodeproj, Some(PathBuf::from("Notes.xcodeproj")));
+    assert_eq!(app.schemes, ["Notes"]);
+    assert_eq!(app.swift_files.len(), 3);
+    assert_eq!(app.dependency_managers(), [DependencyManager::Spm]);
+    assert!(app.pbxproj.as_ref().unwrap().has_test_target());
 
+    // Načte se i z podsložky.
+    let sub = Project::load(&fixture("ios-only").join("Notes")).unwrap();
+    assert_eq!(sub.root, p.root);
+}
+
+#[test]
+fn ios_only_is_healthy_and_runs_only_ios_rules() {
+    let r = report("ios-only");
+    assert!(r.findings.is_empty(), "{}", r.to_json());
+    let areas: Vec<_> = r.areas.iter().map(|a| a.area.as_str()).collect();
+    assert_eq!(areas, ["ios"]);
+    let v: serde_json::Value = serde_json::from_str(&r.to_json()).unwrap();
+    assert_eq!(v["project"]["kind"], "ios");
+    assert_eq!(v["project"]["ios_deployment_target"], "16.0");
+    assert_eq!(v["project"]["swift"], "5.0");
+    assert_eq!(v["project"]["ios_dependencies"][0], "spm");
+}
+
+#[test]
+fn ios_only_reports_problems() {
+    let dir = copy_fixture("ios-only");
+    let root = dir.path();
+    let pbx = root.join("Notes.xcodeproj/project.pbxproj");
+    let text = std::fs::read_to_string(&pbx)
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replacen("IPHONEOS_DEPLOYMENT_TARGET = 16.0;", "IPHONEOS_DEPLOYMENT_TARGET = 11.0;", 1)
+        .replacen("SWIFT_VERSION = 5.0;", "SWIFT_VERSION = 4.2;", 1)
+        .replace("kind = upToNextMajorVersion;", "kind = branch;\n\t\t\t\tbranch = main;")
+        .replace(
+            "\t\t\tbuildPhases = (\n\t\t\t);\n\t\t\tname = Notes;",
+            "\t\t\tbuildPhases = (\n\t\t\t\tAA0000000000000000000060,\n\t\t\t);\n\t\t\tname = Notes;",
+        )
+        .replace(
+            "/* Begin XCBuildConfiguration section */",
+            "/* Begin PBXShellScriptBuildPhase section */\n\t\tAA0000000000000000000060 /* Compile Kotlin Framework */ = {\n\t\t\tisa = PBXShellScriptBuildPhase;\n\t\t\tname = \"Compile Kotlin Framework\";\n\t\t\tshellScript = \"cd \\\"$SRCROOT/..\\\"\\n./gradlew :shared:embedAndSignAppleFrameworkForXcode\\n\";\n\t\t};\n/* End PBXShellScriptBuildPhase section */\n\n/* Begin XCBuildConfiguration section */",
+        );
+    std::fs::write(&pbx, text).unwrap();
+    std::fs::remove_dir_all(root.join("Notes.xcodeproj/project.xcworkspace")).unwrap();
+    std::fs::write(
+        root.join("Podfile"),
+        "platform :ios, '16.0'\ntarget 'Notes' do\nend\n",
+    )
+    .unwrap();
+
+    let project = Project::load(root).unwrap();
+    let r = Report::run(
+        &project,
+        &all_rules(),
+        &Config::default(),
+        &RunOptions::default(),
+    );
+    let expected: BTreeSet<&str> = [
+        "IOS-001", // chybí Package.resolved
+        "IOS-002", // balíček na větvi
+        "IOS-003", // Podfile bez Podfile.lock a .xcworkspace
+        "IOS-004", // 11.0 vs 16.0
+        "IOS-005", // 11.0 < 12.0
+        "IOS-006", // Swift 4.2
+        "IOS-007", // sandboxing + gradlew
+    ]
+    .into();
+    assert_eq!(rule_ids(&r), expected, "{}", r.to_json());
+    let sandbox = r.findings.iter().find(|f| f.rule == "IOS-007").unwrap();
+    assert!(
+        sandbox.message.contains("Compile Kotlin Framework"),
+        "{}",
+        sandbox.message
+    );
+
+    // .gitignore, který vyřazuje Package.resolved, je taky problém.
+    std::fs::write(
+        root.join(".gitignore"),
+        "xcuserdata/\n*.xcworkspace/xcshareddata/swiftpm/Package.resolved\n",
+    )
+    .unwrap();
+    let project = Project::load(root).unwrap();
+    let r = Report::run(
+        &project,
+        &all_rules(),
+        &Config::default(),
+        &RunOptions::default(),
+    );
+    let f = r.findings.iter().find(|f| f.rule == "IOS-001").unwrap();
+    assert_eq!(f.location.as_ref().unwrap().to_string(), ".gitignore:2");
+}
+
+#[test]
+fn swift_package_only_project() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("Package.swift"), "").unwrap();
+    std::fs::write(
+        dir.path().join("Package.swift"),
+        "// swift-tools-version:5.3\nimport PackageDescription\nlet package = Package(\n    name: \"Kit\",\n    dependencies: [\n        .package(url: \"https://github.com/a/b\", branch: \"main\"),\n    ]\n)\n",
+    )
+    .unwrap();
+    let project = Project::load(dir.path()).unwrap();
+    assert_eq!(project.name().as_deref(), Some("Kit"));
+    let r = Report::run(
+        &project,
+        &all_rules(),
+        &Config::default(),
+        &RunOptions::default(),
+    );
+    // Knihovna Package.resolved commitovat nemusí, IOS-001 se proto nehlásí.
+    let expected: BTreeSet<&str> = ["IOS-002", "IOS-006"].into();
+    assert_eq!(rule_ids(&r), expected, "{}", r.to_json());
+}
+
+#[test]
+fn empty_folder_is_not_a_project() {
+    let dir = tempfile::tempdir().unwrap();
     let err = Project::load(dir.path()).unwrap_err().to_string();
-    assert!(err.contains("Package.swift"), "{err}");
+    assert!(
+        err.contains("settings.gradle") && err.contains(".xcodeproj"),
+        "{err}"
+    );
 }

@@ -3,6 +3,7 @@
 
 pub mod build;
 pub mod deps;
+pub mod ios;
 
 use std::path::PathBuf;
 
@@ -23,21 +24,47 @@ pub struct RuleMeta {
     pub docs: Option<&'static str>,
     /// Rychlé pravidlo (jen statické soubory). Takové se spouští i před buildem.
     pub fast: bool,
-    /// Pravidlo dává smysl jen pro Kotlin Multiplatform. V čistém Android projektu
-    /// se nespouští a jeho oblast se nehodnotí.
-    pub kmp_only: bool,
+    /// Pro jaké projekty pravidlo platí. Mimo ně se nespouští a jeho oblast se nehodnotí.
+    pub scope: RuleScope,
+}
+
+/// Pro jaké projekty pravidlo platí.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleScope {
+    /// Každý Gradle projekt (KMP, čistý Android, jiný Gradle).
+    Gradle,
+    /// Jen Kotlin Multiplatform.
+    Kmp,
+    /// Projekt s iOS aplikací v Xcode (čistý iOS i `iosApp` v KMP).
+    Xcode,
+}
+
+impl RuleScope {
+    /// Krátký popis pro `vitals rules` (u Gradle nic).
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            RuleScope::Gradle => None,
+            RuleScope::Kmp => Some("jen KMP"),
+            RuleScope::Xcode => Some("iOS/Xcode"),
+        }
+    }
 }
 
 impl RuleMeta {
     /// Označí pravidlo jako platné jen pro KMP projekty.
     pub const fn kmp_only(mut self) -> Self {
-        self.kmp_only = true;
+        self.scope = RuleScope::Kmp;
         self
     }
 
     /// Platí pravidlo pro tento projekt?
     pub fn applies_to(&self, project: &Project) -> bool {
-        !self.kmp_only || project.is_multiplatform()
+        match self.scope {
+            RuleScope::Gradle => project.is_gradle(),
+            RuleScope::Kmp => project.is_multiplatform(),
+            RuleScope::Xcode => !project.ios_apps.is_empty(),
+        }
     }
 
     /// Nový nález s výchozí závažností pravidla.
@@ -81,6 +108,7 @@ pub fn all_rules() -> Vec<Box<dyn Rule>> {
     let mut rules: Vec<Box<dyn Rule>> = Vec::new();
     rules.extend(build::rules());
     rules.extend(deps::rules());
+    rules.extend(ios::rules());
     rules
 }
 

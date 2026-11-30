@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{FnRule, Rule, RuleMeta};
+use super::{FnRule, Rule, RuleMeta, RuleScope};
 use crate::finding::{Area, Finding, Severity};
 use crate::gradle::catalog::normalize_alias;
 use crate::gradle::properties::xmx_megabytes;
@@ -29,7 +29,7 @@ const fn meta(
         why,
         docs,
         fast: true,
-        kmp_only: false,
+        scope: RuleScope::Gradle,
     }
 }
 

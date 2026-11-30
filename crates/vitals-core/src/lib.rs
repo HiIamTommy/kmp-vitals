@@ -1,4 +1,4 @@
-//! Jádro Vitals: model KMP nebo Android projektu, pravidla a skóre zdraví.
+//! Jádro Vitals: model KMP, Android nebo iOS projektu, pravidla a skóre zdraví.
 //!
 //! CLI i budoucí GUI nad tímto crate jen zobrazují výsledky.
 
@@ -10,6 +10,7 @@ pub mod report;
 pub mod rules;
 pub mod ui;
 pub mod version;
+pub mod xcode;
 
 pub use config::Config;
 pub use finding::{Area, Finding, Location, Severity};

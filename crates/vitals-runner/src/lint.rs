@@ -5,6 +5,7 @@
 //! - SwiftLint (iOS aplikace ve Swiftu) patří k iOS.
 //! - detekt, ktlint a Spotless kontrolují Kotlin, který je sdílený, takže patří k oběma.
 //! - Čistý Android projekt (bez iOS části) lintuje jen Android a Kotlin.
+//! - Čistý iOS projekt (bez Gradle) lintuje jen SwiftLintem.
 //!
 //! Nálezy se čtou z reportů, které lintery zapisují do `build/reports`, ne z konzole:
 //! Gradle tasky lintů jsou cacheované a při `UP-TO-DATE` do konzole nic nevypíšou.
@@ -217,6 +218,18 @@ pub fn plan_lint(
         ));
         return plan;
     }
+    // Čistý iOS projekt: jen SwiftLint, Android a Kotlin tu nejsou.
+    if !project.is_gradle() {
+        if scope == LintScope::Android {
+            plan.skipped.push((
+                LintTool::AndroidLint,
+                format!("projekt ({}) nemá Android část", project.kind.label()),
+            ));
+            return plan;
+        }
+        plan_swiftlint(project, &mut plan, swiftlint);
+        return plan;
+    }
 
     if scope.android() {
         // Android Lint jen pro klasické AGP pluginy; com.android.kotlin.multiplatform.library
@@ -279,39 +292,44 @@ pub fn plan_lint(
     }
 
     if scope.ios() && has_ios {
-        let swift_apps: Vec<PathBuf> = project
-            .ios_apps
-            .iter()
-            .filter(|a| !a.swift_files.is_empty())
-            .map(|a| project.root.join(&a.dir))
-            .collect();
-        let root_config = project.root.join(".swiftlint.yml").is_file();
-        if swift_apps.is_empty() && !root_config {
-            plan.skipped.push((
-                LintTool::SwiftLint,
-                "projekt nemá iOS aplikaci se Swift soubory".into(),
-            ));
-        } else if let Some(binary) = swiftlint {
-            plan.swiftlint = Some(SwiftLintRun {
-                binary,
-                dirs: if root_config {
-                    vec![project.root.clone()]
-                } else {
-                    swift_apps
-                },
-            });
-        } else {
-            let how = if cfg!(target_os = "macos") {
-                "nainstaluj ho `brew install swiftlint`"
-            } else {
-                "běží hlavně na macOS (`brew install swiftlint`), spusť `vitals lint ios` na Macu"
-            };
-            plan.skipped
-                .push((LintTool::SwiftLint, format!("není nainstalovaný, {how}")));
-        }
+        plan_swiftlint(project, &mut plan, swiftlint);
     }
 
     plan
+}
+
+/// SwiftLint pro iOS aplikace projektu (nebo pro kořen s `.swiftlint.yml`).
+fn plan_swiftlint(project: &Project, plan: &mut LintPlan, swiftlint: Option<PathBuf>) {
+    let swift_apps: Vec<PathBuf> = project
+        .ios_apps
+        .iter()
+        .filter(|a| !a.swift_files.is_empty())
+        .map(|a| project.root.join(&a.dir))
+        .collect();
+    let root_config = project.root.join(".swiftlint.yml").is_file();
+    if swift_apps.is_empty() && !root_config {
+        plan.skipped.push((
+            LintTool::SwiftLint,
+            "projekt nemá iOS aplikaci se Swift soubory".into(),
+        ));
+    } else if let Some(binary) = swiftlint {
+        plan.swiftlint = Some(SwiftLintRun {
+            binary,
+            dirs: if root_config {
+                vec![project.root.clone()]
+            } else {
+                swift_apps
+            },
+        });
+    } else {
+        let how = if cfg!(target_os = "macos") {
+            "nainstaluj ho `brew install swiftlint`"
+        } else {
+            "běží hlavně na macOS (`brew install swiftlint`), spusť `vitals lint ios` na Macu"
+        };
+        plan.skipped
+            .push((LintTool::SwiftLint, format!("není nainstalovaný, {how}")));
+    }
 }
 
 /// Jeden nález linteru.
@@ -660,6 +678,19 @@ mod tests {
         let all = plan_lint(&p, LintScope::All, true, Some("/bin/swiftlint".into()));
         assert_eq!(all.gradle_tasks, [":shared:lintFix", ":androidApp:lintFix"]);
         assert!(all.swiftlint.is_some());
+    }
+
+    #[test]
+    fn ios_only_project_lints_only_swift() {
+        let p = fixture("ios-only");
+        let all = plan_lint(&p, LintScope::All, false, Some("/bin/swiftlint".into()));
+        assert!(all.gradle_tasks.is_empty());
+        assert!(all.skipped.is_empty(), "{:?}", all.skipped);
+        assert_eq!(all.swiftlint.unwrap().dirs, std::slice::from_ref(&p.root));
+
+        let android = plan_lint(&p, LintScope::Android, false, Some("/bin/swiftlint".into()));
+        assert!(android.is_empty());
+        assert!(android.skipped[0].1.contains("nemá Android část"));
     }
 
     #[test]
