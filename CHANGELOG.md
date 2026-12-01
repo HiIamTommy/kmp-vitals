@@ -5,6 +5,18 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.7.0]
+
+### Přidáno
+
+- `vitals clean all`: jedním příkazem smaže build složky projektu, `~/.konan`, Gradle cache, DerivedData a SPM cache (podle typu projektu), před mazáním zastaví daemony a ukáže, kolik místa uvolnil.
+- `vitals cache`: přehled, kolik na stroji zabírají cache Gradle, Kotlin/Native, Androidu, Xcode, SPM a CocoaPods.
+- `vitals cache prune [--days 30]`: smaže jen staré verze Gradle a Kotlin/Native, DerivedData smazaných nebo dlouho neotevřených projektů a staré iOS DeviceSupport. Verze aktuálního projektu nechá.
+
+### Změněno
+
+- `vitals clean <úroveň>` ukazuje velikost každé mazané složky.
+
 ## [0.6.0]
 
 ### Přidáno

@@ -21,17 +21,30 @@ pub enum CleanLevel {
     DerivedData,
     /// `~/Library/Caches/org.swift.swiftpm`: stažené Swift balíčky.
     SpmCache,
+    /// Všechno najednou: build složky projektu, Kotlin/Native, Gradle cache, DerivedData, SPM.
+    All,
 }
 
 impl CleanLevel {
-    pub const ALL: [CleanLevel; 6] = [
+    pub const ALL: [CleanLevel; 7] = [
         CleanLevel::Project,
         CleanLevel::BuildDirs,
         CleanLevel::Konan,
         CleanLevel::GradleCache,
         CleanLevel::DerivedData,
         CleanLevel::SpmCache,
+        CleanLevel::All,
     ];
+
+    /// Úrovně, ze kterých se skládá `all` v daném projektu.
+    pub fn parts_of_all(project: &Project) -> Vec<CleanLevel> {
+        CleanLevel::for_project(project)
+            .into_iter()
+            .filter(|l| *l != CleanLevel::All)
+            // `project` je v Gradle projektu podmnožina `build-dirs`.
+            .filter(|l| !(*l == CleanLevel::Project && project.is_gradle()))
+            .collect()
+    }
 
     /// Úrovně, které v daném projektu dávají smysl. Čistý iOS nemá Gradle,
     /// čistý Android nemá Kotlin/Native ani Xcode.
@@ -44,6 +57,7 @@ impl CleanLevel {
                 CleanLevel::BuildDirs | CleanLevel::GradleCache => project.is_gradle(),
                 CleanLevel::Konan => project.is_multiplatform(),
                 CleanLevel::DerivedData | CleanLevel::SpmCache => ios,
+                CleanLevel::All => true,
             })
             .collect()
     }
@@ -61,6 +75,7 @@ impl CleanLevel {
             CleanLevel::GradleCache => "gradle-cache",
             CleanLevel::DerivedData => "derived-data",
             CleanLevel::SpmCache => "spm-cache",
+            CleanLevel::All => "all",
         }
     }
 
@@ -86,6 +101,7 @@ impl CleanLevel {
             CleanLevel::SpmCache => {
                 "~/Library/Caches/org.swift.swiftpm: stažené Swift balíčky (pro všechny projekty)"
             }
+            CleanLevel::All => "všechno výše najednou (build složky, Kotlin/Native, Gradle cache, DerivedData, SPM)",
         }
     }
 
@@ -106,6 +122,7 @@ impl CleanLevel {
                 "Xcode znovu postaví a zaindexuje každý projekt; pomáhá u podivných chyb buildu a indexu"
             }
             CleanLevel::SpmCache => "Swift balíčky se znovu stáhnou při dalším buildu",
+            CleanLevel::All => "první build potom stáhne všechno znovu a potrvá výrazně déle; použij, když nic jiného nepomohlo nebo chybí místo",
         }
     }
 }
@@ -117,7 +134,7 @@ impl std::str::FromStr for CleanLevel {
             .into_iter()
             .find(|l| l.name() == s)
             .ok_or_else(|| {
-                format!("neznámá úroveň `{s}` (povolené: project, build-dirs, konan, gradle-cache, derived-data, spm-cache)")
+                format!("neznámá úroveň `{s}` (povolené: project, build-dirs, konan, gradle-cache, derived-data, spm-cache, all)")
             })
     }
 }
@@ -127,6 +144,8 @@ pub struct CleanTarget {
     pub level: CleanLevel,
     /// Složky, které úroveň smaže (pro `project` jen informativně).
     pub paths: Vec<PathBuf>,
+    /// Velikost každé složky z `paths` (ve stejném pořadí).
+    pub sizes: Vec<u64>,
     pub bytes: u64,
 }
 
@@ -235,6 +254,21 @@ pub fn plan(project: &Project, level: CleanLevel) -> CleanTarget {
             .filter(|d| d.is_dir())
             .collect(),
         CleanLevel::BuildDirs => project_build_dirs(project),
+        CleanLevel::All => {
+            let mut all: Vec<PathBuf> = CleanLevel::parts_of_all(project)
+                .into_iter()
+                .flat_map(|l| plan(project, l).paths)
+                .collect();
+            if project.is_gradle() && !project.ios_apps.is_empty() {
+                all.extend(ios_build_dirs(project));
+            }
+            all.sort();
+            all.dedup();
+            // Složka uvnitř jiné mazané složky by se počítala dvakrát.
+            let snapshot = all.clone();
+            all.retain(|p| !snapshot.iter().any(|q| q != p && p.starts_with(q)));
+            all
+        }
         CleanLevel::Konan => konan_home().into_iter().filter(|d| d.is_dir()).collect(),
         CleanLevel::GradleCache => gradle_user_home()
             .map(|g| g.join("caches"))
@@ -242,11 +276,12 @@ pub fn plan(project: &Project, level: CleanLevel) -> CleanTarget {
             .filter(|d| d.is_dir())
             .collect(),
     };
-    let bytes = paths.iter().map(|p| dir_size(p)).sum();
+    let sizes: Vec<u64> = paths.iter().map(|p| dir_size(p)).collect();
     CleanTarget {
         level,
+        bytes: sizes.iter().sum(),
         paths,
-        bytes,
+        sizes,
     }
 }
 
@@ -343,15 +378,21 @@ mod tests {
                 "konan",
                 "gradle-cache",
                 "derived-data",
-                "spm-cache"
+                "spm-cache",
+                "all"
             ]
         );
         assert_eq!(
             names(&fixture("android-only")),
-            ["project", "build-dirs", "gradle-cache"]
+            ["project", "build-dirs", "gradle-cache", "all"]
         );
         let ios = fixture("ios-only");
-        assert_eq!(names(&ios), ["project", "derived-data", "spm-cache"]);
+        assert_eq!(names(&ios), ["project", "derived-data", "spm-cache", "all"]);
+        let parts: Vec<&str> = CleanLevel::parts_of_all(&fixture("android-only"))
+            .iter()
+            .map(|l| l.name())
+            .collect();
+        assert_eq!(parts, ["build-dirs", "gradle-cache"]);
         assert!(!CleanLevel::Project.uses_gradle(&ios));
         assert!(CleanLevel::Project
             .description_for(&ios)
