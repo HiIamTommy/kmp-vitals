@@ -16,6 +16,7 @@ pub mod known;
 pub mod lint;
 pub mod logs;
 pub mod output;
+pub mod profile;
 pub mod tasks;
 pub mod variants;
 

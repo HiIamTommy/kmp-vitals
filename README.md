@@ -58,6 +58,7 @@ vitals run desktop | web      # Compose desktop / wasmJs, pokud je projekt má
 vitals test                   # rychlé testy commonTest na JVM
 vitals test android | ios | all
 vitals build [--release]
+vitals build --profile        # nejpomalejší tasky, čas podle druhu práce, tipy na zrychlení
 vitals gradle <cokoli>        # libovolné argumenty přímo do ./gradlew
 
 vitals lint                   # lintery pro Android i iOS
@@ -92,6 +93,8 @@ Samotné `vitals run` spustí jedinou aplikaci projektu (čistý Android, čist�
 `vitals clean all` sloučí všechny úrovně, které v projektu dávají smysl, ukáže velikost každé složky a celkem, před mazáním zastaví Gradle a Kotlin daemony (drží soubory) a nakonec vypíše, kolik místa uvolnil. Je to nejsilnější úklid: další build stáhne všechno znovu. Šetrnější je `vitals cache prune`: maže jen verze Gradle (`caches/<verze>`, `daemon/<verze>`, `wrapper/dists`) a Kotlin/Native (`kotlin-native-prebuilt-*`), které se `--days` dní (výchozí 30) nepoužily, DerivedData projektů, které už neexistují (podle `WorkspacePath`) nebo se dlouho neotevřely, a staré iOS DeviceSupport. Verze Gradle a Kotlinu, které používá aktuální projekt, nechá vždy.
 
 `vitals devices` vypíše připojená Android zařízení a běžící emulátory (`adb devices`), vypnuté emulátory (AVD z `emulator -list-avds`), na macOS i iOS simulátory a připojené iPhony (`xcrun devicectl`). `vitals run --device <název nebo id>` podle zařízení sám pozná platformu: Androidu předá zařízení přes `ANDROID_SERIAL` (Gradle i adb), vypnutý emulátor nejdřív nastartuje a počká, než naběhne; u iOS vybere simulátor. Názvy se porovnávají bez ohledu na velikost písmen a podtržítka (`--device "pixel 8 api 35"`). Bez `--device` a s víc připojenými Android zařízeními `vitals run` skončí s jejich seznamem ještě před buildem; když není připojené nic a existuje emulátor, nastartuje ho. Fyzické iPhony Vitals zobrazí, ale spouštět na nich zatím neumí (potřebují podepisování).
+
+`vitals build --profile` pustí build s malým init skriptem, který změří konfiguraci a každý task (bez Build Scanu, nic neposílá ven, funguje i s configuration cache). Vypíše nejpomalejší tasky, čas rozdělený podle druhu práce (kompilace Kotlinu, Kotlin/Native a linkování frameworku, Android resources, dex, testy), kolik tasků bylo up-to-date nebo z cache, a konkrétní tipy podle `gradle.properties` (build cache, configuration cache, paralelní build, paměť Gradle). Profil se uloží do `.vitals/profile/` a při dalším běhu se stejnými argumenty Vitals ukáže, o kolik je build rychlejší nebo pomalejší. Jen pro Gradle; u čistě iOS projektu použijte Xcode Build Timeline.
 
 Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické soubory, pár ms); vypíná se přes `--no-check`. Přepínač `--verbose` ukáže celý výstup Gradle, další argumenty pro Gradle jdou za `--` (`vitals build -- --scan`). Celý log každého běhu je v `.vitals/logs/`, doby buildů v `.vitals/history/`. Složka `.vitals/` má vlastní `.gitignore`.
 

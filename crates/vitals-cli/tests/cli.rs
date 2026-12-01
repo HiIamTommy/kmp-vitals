@@ -943,3 +943,22 @@ fn devices_and_run_on_selected_device() {
     assert_eq!(code, 2);
     assert!(err.contains("Android zařízení"), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn build_profile_shows_slowest_tasks_and_tips() {
+    let script = "printf ':shared:linkDebugFrameworkIosArm64\\t1000\\t31000\\tEXECUTED\\n:app:kaptDebugKotlin\\t1000\\t9000\\tEXECUTED\\n:app:preBuild\\t1000\\t1001\\tUP-TO-DATE\\n' > \"$VITALS_PROFILE_OUT\"\necho \"args: $*\"\necho 'BUILD SUCCESSFUL in 30s'";
+    let dir = project_with_fake_gradle("no-ui", script);
+    let p = dir.path().to_str().unwrap();
+    let (code, out, err) = vitals(&["-C", p, "build", "--profile", "--no-check", "--verbose"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("-I"), "{out}");
+    assert!(err.contains("Nejpomalejší tasky"), "{err}");
+    assert!(err.contains(":shared:linkDebugFrameworkIosArm64"), "{err}");
+    assert!(err.contains("linkování Kotlin/Native"), "{err}");
+    assert!(err.contains("kapt"), "{err}");
+    assert!(dir
+        .path()
+        .join(".vitals/profile/vitals-profile.init.gradle")
+        .exists());
+}
