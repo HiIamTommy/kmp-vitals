@@ -52,6 +52,8 @@ pub enum Area {
     Code,
     SwiftApi,
     Ios,
+    /// Android aplikace a knihovny (manifest, SDK verze, release build).
+    Android,
     Ui,
     Tests,
     /// Vzory známých chyb z výstupu `./gradlew`.
@@ -59,12 +61,13 @@ pub enum Area {
 }
 
 impl Area {
-    pub const CHECKABLE: [Area; 7] = [
+    pub const CHECKABLE: [Area; 8] = [
         Area::Build,
         Area::Deps,
         Area::Code,
         Area::SwiftApi,
         Area::Ios,
+        Area::Android,
         Area::Ui,
         Area::Tests,
     ];
@@ -76,6 +79,7 @@ impl Area {
             Area::Code => "code",
             Area::SwiftApi => "swift-api",
             Area::Ios => "ios",
+            Area::Android => "android",
             Area::Ui => "ui",
             Area::Tests => "tests",
             Area::Run => "run",
@@ -99,7 +103,7 @@ impl FromStr for Area {
             .copied()
             .ok_or_else(|| {
                 format!(
-                    "neznámá oblast `{s}` (povolené: build, deps, code, swift-api, ios, ui, tests)"
+                    "neznámá oblast `{s}` (povolené: build, deps, code, swift-api, ios, android, ui, tests)"
                 )
             })
     }
