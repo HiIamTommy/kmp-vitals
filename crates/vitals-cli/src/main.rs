@@ -1,5 +1,6 @@
 mod build;
 mod check;
+mod fix;
 mod lint;
 mod ops;
 mod run;
@@ -30,7 +31,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Zkontroluje zdraví projektu a vypíše nálezy se skóre.
+    /// Zkontroluje zdraví projektu a vypíše nálezy se skóre. S --fix je rovnou opraví.
+    ///
+    /// `--fix` opraví nálezy, u kterých je jedna bezpečná úprava (gradle.properties, jcenter(),
+    /// sjednocení verzí, bitcode, .gitignore, Info.plist). Před zápisem ukáže změny a zeptá se.
+    #[command(visible_alias = "doctor")]
     Check {
         /// Výstup jako JSON.
         #[arg(long)]
@@ -44,6 +49,15 @@ enum Command {
         /// Jen rychlá pravidla (statické soubory).
         #[arg(long)]
         fast: bool,
+        /// Opravit nálezy, které jde opravit automaticky (před zápisem ukáže změny).
+        #[arg(long)]
+        fix: bool,
+        /// S --fix: jen ukázat změny, nic nezapisovat.
+        #[arg(long, requires = "fix")]
+        dry_run: bool,
+        /// S --fix: zapsat bez potvrzení.
+        #[arg(long, short, requires = "fix")]
+        yes: bool,
     },
     /// Vypíše všechna pravidla.
     Rules {
@@ -239,12 +253,16 @@ fn main() -> ExitCode {
             areas,
             fail_on,
             fast,
+            fix,
+            dry_run,
+            yes,
         } => check::run(check::CheckArgs {
             path: &cli.project,
             json,
             areas,
             fail_on,
             fast,
+            fix: fix.then_some(check::FixMode { dry_run, yes }),
         }),
         Command::Rules { json } => {
             check::list_rules(json);

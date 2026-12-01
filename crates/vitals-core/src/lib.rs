@@ -4,6 +4,7 @@
 
 pub mod config;
 pub mod finding;
+pub mod fix;
 pub mod gradle;
 pub mod project;
 pub mod report;

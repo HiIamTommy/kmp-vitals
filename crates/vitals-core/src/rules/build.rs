@@ -558,7 +558,7 @@ fn missing_simulator_arm64(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
     out
 }
 
-fn has_native_targets(p: &Project) -> bool {
+pub(crate) fn has_native_targets(p: &Project) -> bool {
     p.multiplatform_modules().any(|m| {
         m.script.as_ref().is_some_and(|s| {
             s.targets.iter().any(|t| {
