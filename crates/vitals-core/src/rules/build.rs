@@ -284,7 +284,7 @@ fn gradle_wrapper(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
 }
 
 /// Minimální verze Gradle pro danou řadu AGP (major.minor).
-fn min_gradle_for_agp(agp: &Version) -> Option<&'static str> {
+pub fn min_gradle_for_agp(agp: &Version) -> Option<&'static str> {
     let table: &[((u64, u64), &str)] = &[
         ((7, 0), "7.0"),
         ((7, 1), "7.2"),

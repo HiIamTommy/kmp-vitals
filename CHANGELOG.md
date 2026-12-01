@@ -5,6 +5,15 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.5.0]
+
+### Přidáno
+
+- `vitals deps` ukáže zastaralé knihovny, Gradle pluginy, Gradle wrapper, SPM balíčky (Package.resolved) a pody (Podfile.lock) s nejnovější stabilní verzí a typem změny (patch, minor, major). Verze čte z version catalogu i z build skriptů.
+- Kompatibilita: s Kotlinem se hlídá Compose compiler plugin a KSP (Kotlin se nezvedne na verzi, pro kterou ještě nevyšlo KSP), AGP zvedne Gradle na minimální podporovanou verzi a u nové major verze Gradle nebo u SKIE Vitals upozorní, co ověřit.
+- `vitals deps --update [názvy]` aktualizuje catalog, build skripty a wrapper. Ukáže diff a zeptá se (`--yes`, `--dry-run`), `--no-major` jen minor a patch verze.
+- `vitals.toml`: `[deps] repositories` (vlastní Maven repozitáře) a `ignore`.
+
 ## [0.4.0]
 
 ### Přidáno

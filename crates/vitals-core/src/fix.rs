@@ -110,7 +110,16 @@ impl FixPlan {
         self.changes.is_empty()
     }
 
-    fn read(&mut self, rel: &Path) -> Option<String> {
+    /// Prázdný plán pro jiné úpravy než `check --fix` (např. `vitals deps --update`).
+    pub fn new(root: impl Into<PathBuf>) -> FixPlan {
+        FixPlan {
+            root: root.into(),
+            ..FixPlan::default()
+        }
+    }
+
+    /// Aktuální text souboru (s už naplánovanými úpravami).
+    pub fn read(&mut self, rel: &Path) -> Option<String> {
         if let Some(s) = self.files.get(rel) {
             return Some(s.current.clone());
         }
@@ -125,7 +134,7 @@ impl FixPlan {
         Some(text)
     }
 
-    fn set(&mut self, rel: &Path, text: String, rule: &str, description: impl Into<String>) {
+    pub fn set(&mut self, rel: &Path, text: String, rule: &str, description: impl Into<String>) {
         match self.files.get_mut(rel) {
             Some(s) => s.current = text,
             None => {
@@ -146,7 +155,7 @@ impl FixPlan {
         });
     }
 
-    fn skip(&mut self, rule: &str, reason: impl Into<String>) {
+    pub fn skip(&mut self, rule: &str, reason: impl Into<String>) {
         self.skipped.push(Skipped {
             rule: rule.to_string(),
             reason: reason.into(),
@@ -154,7 +163,7 @@ impl FixPlan {
     }
 
     /// Upraví soubor funkcí `f`. Když se text nezmění, nic se nezapíše.
-    fn edit(
+    pub fn edit(
         &mut self,
         rel: &Path,
         rule: &str,
@@ -313,7 +322,7 @@ fn remove_lines(text: &str, remove: &BTreeSet<u32>) -> String {
 }
 
 /// Nahradí obsah jednoho řádku (číslovaného od 1) funkcí `f`.
-fn map_line(text: &str, line: u32, f: impl FnOnce(&str) -> String) -> String {
+pub fn map_line(text: &str, line: u32, f: impl FnOnce(&str) -> String) -> String {
     let mut f = Some(f);
     text.split_inclusive('\n')
         .enumerate()

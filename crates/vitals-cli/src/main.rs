@@ -1,5 +1,6 @@
 mod build;
 mod check;
+mod deps;
 mod fix;
 mod lint;
 mod ops;
@@ -146,6 +147,34 @@ enum Command {
         /// Další argumenty pro Gradle za `--`.
         #[arg(last = true)]
         extra: Vec<String>,
+    },
+    /// Ukáže zastaralé knihovny, pluginy, Gradle a iOS závislosti, s --update je aktualizuje.
+    ///
+    /// Čte version catalog, build skripty, Gradle wrapper, Package.resolved a Podfile.lock.
+    /// Nové verze hledá v Google Maven, Maven Central a Gradle Plugin Portal (jiné repozitáře:
+    /// `[deps] repositories` ve vitals.toml). Hlídá kompatibilitu Kotlin ↔ KSP ↔ Compose
+    /// compiler a AGP ↔ Gradle.
+    Deps {
+        /// Aktualizovat zastaralé položky (všechny, nebo jen vyjmenované: `--update kotlin ktor`).
+        #[arg(long, num_args = 0.., value_name = "NÁZEV")]
+        update: Option<Vec<String>>,
+        /// Jen minor a patch verze (bez přechodu na novou major verzi).
+        #[arg(long)]
+        no_major: bool,
+        /// Ukázat i aktuální položky.
+        #[arg(long)]
+        all: bool,
+        /// S --update: zapsat bez potvrzení.
+        #[arg(long, short)]
+        yes: bool,
+        /// S --update: jen ukázat změny.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+        /// Nepoužít uložené verze (cache platí 6 hodin).
+        #[arg(long)]
+        refresh: bool,
     },
     /// Ukáže běžící Gradle a Kotlin daemony, `daemons stop` je zastaví.
     Daemons {
@@ -314,6 +343,24 @@ fn main() -> ExitCode {
             json,
             verbose,
             extra,
+        }),
+        Command::Deps {
+            update,
+            no_major,
+            all,
+            yes,
+            dry_run,
+            json,
+            refresh,
+        } => deps::run(deps::DepsArgs {
+            path: &cli.project,
+            update,
+            no_major,
+            all,
+            yes,
+            dry_run,
+            json,
+            refresh,
         }),
         Command::Daemons { action, json } => match action {
             None => ops::daemons(&cli.project, false, false, json),

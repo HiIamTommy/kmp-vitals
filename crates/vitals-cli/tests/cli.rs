@@ -561,3 +561,127 @@ fn check_fix_yes_repairs_project() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["changes"].as_array().unwrap().len(), 0);
 }
+
+/// Malý HTTP server, který odpovídá maven-metadata.xml podle mapy cesta → verze.
+fn fake_repo(files: Vec<(&'static str, &'static str)>) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap_or(0);
+            loop {
+                let mut l = String::new();
+                if reader.read_line(&mut l).unwrap_or(0) == 0 || l == "\r\n" {
+                    break;
+                }
+            }
+            let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+            let body = files
+                .iter()
+                .find(|(p, _)| path.ends_with(p))
+                .map(|(_, b)| *b);
+            let mut s = stream;
+            let resp = match body {
+                Some(b) => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                    b.len()
+                ),
+                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            };
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}/")
+}
+
+fn vitals_env(args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_vitals"));
+    cmd.args(args).env("NO_COLOR", "1");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn meta(versions: &[&str]) -> &'static str {
+    let v: String = versions
+        .iter()
+        .map(|v| format!("<version>{v}</version>"))
+        .collect();
+    Box::leak(
+        format!("<metadata><versioning><versions>{v}</versions></versioning></metadata>")
+            .into_boxed_str(),
+    )
+}
+
+#[test]
+fn deps_reports_and_updates_from_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(&fixture("compose-mp"), dir.path());
+    let repo = fake_repo(vec![
+        (
+            "io/ktor/ktor-client-core/maven-metadata.xml",
+            meta(&["3.0.3", "3.1.0", "4.0.0-beta1"]),
+        ),
+        (
+            "io/ktor/ktor-client-okhttp/maven-metadata.xml",
+            meta(&["3.0.3", "3.1.0"]),
+        ),
+        (
+            "io/ktor/ktor-client-darwin/maven-metadata.xml",
+            meta(&["3.0.3", "3.1.0"]),
+        ),
+        (
+            "org.jetbrains.kotlin.multiplatform.gradle.plugin/maven-metadata.xml",
+            meta(&["2.1.0", "2.1.20", "2.2.0-RC"]),
+        ),
+        (
+            "org.jetbrains.kotlin.plugin.compose.gradle.plugin/maven-metadata.xml",
+            meta(&["2.1.0", "2.1.20"]),
+        ),
+        ("gradle", "{\"version\": \"8.11.1\"}"),
+    ]);
+    let gradle_url = format!("{repo}gradle");
+    let env = [
+        ("VITALS_MAVEN_REPOS", repo.as_str()),
+        ("VITALS_GRADLE_VERSIONS_URL", gradle_url.as_str()),
+    ];
+    let p = dir.path().to_str().unwrap();
+    let (code, out, err) = vitals_env(&["-C", p, "deps", "--refresh"], &env);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("ktor"), "{out}");
+    assert!(out.contains("3.1.0"), "{out}");
+    assert!(out.contains("2.1.20"), "{out}");
+    // Beta a RC se nenabízí.
+    assert!(
+        !out.contains("4.0.0-beta1") && !out.contains("2.2.0-RC"),
+        "{out}"
+    );
+
+    let (code, out, _) = vitals_env(&["-C", p, "deps", "--json"], &env);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let ktor = v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "ktor")
+        .unwrap();
+    assert_eq!(ktor["target"], "3.1.0");
+    assert_eq!(ktor["bump"], "minor");
+
+    let (code, out, _) = vitals_env(&["-C", p, "deps", "--update", "ktor", "--yes"], &env);
+    assert_eq!(code, 0, "{out}");
+    let catalog = std::fs::read_to_string(dir.path().join("gradle/libs.versions.toml")).unwrap();
+    assert!(catalog.contains("ktor = \"3.1.0\""), "{catalog}");
+    assert!(catalog.contains("kotlin = \"2.1.0\""), "{catalog}");
+}

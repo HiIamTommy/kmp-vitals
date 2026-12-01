@@ -7,6 +7,7 @@
 pub mod android;
 pub mod clean;
 pub mod daemons;
+pub mod deps;
 pub mod gradle;
 pub mod ios;
 pub mod known;
