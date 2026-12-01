@@ -5,6 +5,14 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.6.0]
+
+### Přidáno
+
+- `vitals logs [android|ios]`: živé logy jen tvé aplikace. Android filtruje `adb logcat` podle PID aplikace (i po restartu) a přidá systémové hlášky o jejím ukončení. iOS čte log ze spuštěného simulátoru, `--console` ukáže stdout (println, print). Filtry `--level`, `--grep`, `--clear`, výběr zařízení `--device`.
+- Pády jsou v logu zvýrazněné, řádky z kódu aplikace tučně.
+- `vitals crash [android|ios]`: poslední pád se stack trace (Android crash buffer, iOS crash report `.ips` včetně Kotlin/Native rámců), `--all` a `--json`.
+
 ## [0.5.0]
 
 ### Přidáno

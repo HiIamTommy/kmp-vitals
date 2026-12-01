@@ -3,6 +3,7 @@ mod check;
 mod deps;
 mod fix;
 mod lint;
+mod logs;
 mod ops;
 mod run;
 mod style;
@@ -176,6 +177,56 @@ enum Command {
         #[arg(long)]
         refresh: bool,
     },
+    /// Živé logy jen tvé aplikace (Android: logcat, iOS: simulátor), pády zvýrazní.
+    ///
+    /// Android filtruje logcat podle PID aplikace a hlídá ho i po restartu. iOS (jen macOS)
+    /// čte `log stream` ze spuštěného simulátoru, `--console` ukáže i println/print.
+    Logs {
+        #[arg(value_enum)]
+        platform: Option<LogsPlatformArg>,
+        /// applicationId (Android) nebo bundle ID (iOS). Výchozí se zjistí z projektu.
+        #[arg(long)]
+        app: Option<String>,
+        /// Zařízení: Android serial (adb devices), iOS název nebo UDID simulátoru.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// Android: modul aplikace.
+        #[arg(long, short)]
+        module: Option<String>,
+        /// Android: build varianta (kvůli applicationId se suffixem).
+        #[arg(long)]
+        variant: Option<String>,
+        /// Nejnižší úroveň (v, d, i, w, e).
+        #[arg(long, short, default_value = "v", value_parser = parse_level)]
+        level: vitals_runner::logs::Level,
+        /// Jen řádky odpovídající regexu (tag i zpráva, bez ohledu na velikost písmen).
+        #[arg(long, short)]
+        grep: Option<String>,
+        /// Android: před výpisem smazat logcat.
+        #[arg(long)]
+        clear: bool,
+        /// iOS: restartovat aplikaci a ukázat její stdout/stderr (println, print, Kotlin výjimky).
+        #[arg(long)]
+        console: bool,
+    },
+    /// Ukáže poslední pád aplikace se stack trace (Android: crash buffer, iOS: crash report).
+    Crash {
+        #[arg(value_enum)]
+        platform: Option<LogsPlatformArg>,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long, short)]
+        device: Option<String>,
+        #[arg(long, short)]
+        module: Option<String>,
+        #[arg(long)]
+        variant: Option<String>,
+        /// Všechny zapamatované pády, ne jen poslední.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Ukáže běžící Gradle a Kotlin daemony, `daemons stop` je zastaví.
     Daemons {
         #[command(subcommand)]
@@ -250,6 +301,25 @@ enum RunTargetArg {
     Ios,
     Desktop,
     Web,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum LogsPlatformArg {
+    Android,
+    Ios,
+}
+
+impl LogsPlatformArg {
+    fn into_platform(self) -> logs::Platform {
+        match self {
+            LogsPlatformArg::Android => logs::Platform::Android,
+            LogsPlatformArg::Ios => logs::Platform::Ios,
+        }
+    }
+}
+
+fn parse_level(s: &str) -> Result<vitals_runner::logs::Level, String> {
+    vitals_runner::logs::Level::parse(s)
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -361,6 +431,46 @@ fn main() -> ExitCode {
             dry_run,
             json,
             refresh,
+        }),
+        Command::Logs {
+            platform,
+            app,
+            device,
+            module,
+            variant,
+            level,
+            grep,
+            clear,
+            console,
+        } => logs::logs(logs::LogsArgs {
+            path: &cli.project,
+            platform: platform.map(LogsPlatformArg::into_platform),
+            app,
+            device,
+            module,
+            variant,
+            level,
+            grep,
+            clear,
+            console,
+        }),
+        Command::Crash {
+            platform,
+            app,
+            device,
+            module,
+            variant,
+            all,
+            json,
+        } => logs::crash(logs::CrashArgs {
+            path: &cli.project,
+            platform: platform.map(LogsPlatformArg::into_platform),
+            app,
+            device,
+            module,
+            variant,
+            all,
+            json,
         }),
         Command::Daemons { action, json } => match action {
             None => ops::daemons(&cli.project, false, false, json),
