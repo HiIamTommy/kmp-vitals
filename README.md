@@ -37,8 +37,12 @@ vitals check --area deps      # jen vybrané oblasti
 vitals check --fail-on warning  # pro CI: nenulový exit code už při varování
 vitals rules                  # seznam všech pravidel
 
-vitals run android            # installDebug + spuštění aplikace přes adb
+vitals run                    # pozná typ projektu a spustí jeho aplikaci (debug)
+vitals run --list             # co jde spustit: platformy, varianty, schémata, konfigurace
+vitals run android            # debug varianta + spuštění aplikace přes adb
+vitals run android --variant freeStaging   # jiná build varianta (nebo jen build typ: --variant staging)
 vitals run ios                # jen macOS: xcodebuild pro simulátor, instalace a spuštění
+vitals run ios --scheme "App Staging" --configuration Staging
 vitals run ios --simulator "iPhone 16 Pro"
 vitals run desktop | web      # Compose desktop / wasmJs, pokud je projekt má
 vitals test                   # rychlé testy commonTest na JVM
@@ -57,6 +61,8 @@ vitals clean                  # ukáže úrovně úklidu a kolik místa uvolní,
 vitals clean build-dirs       # smaže build/, .gradle/ a .kotlin/ (zeptá se, --yes bez ptaní)
 vitals clean konan | gradle-cache
 ```
+
+Samotné `vitals run` spustí jedinou aplikaci projektu (čistý Android, čistý iOS). V KMP projektu s Androidem i iOS spustí Android, protože jde na každém systému a nepotřebuje simulátor; jinou výchozí platformu nastavíš ve `vitals.toml` (`[run] target = "ios"`) a vždy jde napsat `vitals run ios`. Spouští se debug: u Androidu varianta s build typem `debug` (s product flavors ta s `isDefault = true`, jinak abecedně první, stejně jako Android Studio), u iOS konfigurace z Run akce schématu (obvykle Debug). Před buildem `vitals run` vypíše zvolenou variantu nebo schéma a konfiguraci a pod tím ostatní, každou s příkazem, kterým se spustí. Varianty se čtou z `buildTypes` a `productFlavors` v build skriptu aplikace, schémata z `xcshareddata` i `xcuserdata` a konfigurace z `project.pbxproj`. Build typy a flavors z convention pluginů Vitals nevidí; `--variant` s neznámým názvem se přesto zkusí.
 
 Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické soubory, pár ms); vypíná se přes `--no-check`. Přepínač `--verbose` ukáže celý výstup Gradle, další argumenty pro Gradle jdou za `--` (`vitals build -- --scan`). Celý log každého běhu je v `.vitals/logs/`, doby buildů v `.vitals/history/`. Složka `.vitals/` má vlastní `.gitignore`.
 
@@ -98,9 +104,12 @@ disable = ["BUILD-015"]
 exclude = ["legacy/**"]
 
 [run]
+target = "ios"                 # co spustí samotné `vitals run` v KMP projektu (výchozí android)
 android-module = ":composeApp"
+android-variant = "freeDebug"  # výchozí varianta pro `vitals run android`
 test-module = ":shared"
 ios-scheme = "iosApp"
+ios-configuration = "Debug"
 ios-simulator = "iPhone 16 Pro"
 ```
 

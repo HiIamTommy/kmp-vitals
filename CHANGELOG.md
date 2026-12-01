@@ -5,6 +5,22 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.3.0]
+
+### Přidáno
+
+- Samotné `vitals run` pozná typ projektu a spustí jeho aplikaci: v čistém Androidu Android, v čistém iOS iOS. V KMP projektu s Androidem i iOS spustí Android a vypíše, jak spustit iOS; výchozí platformu jde změnit ve `vitals.toml` (`[run] target = "ios"`).
+- `vitals run` spouští debug a vypíše, jaké další build varianty (Android) nebo schémata a konfigurace (iOS) projekt má, u každé s příkladem příkazu.
+- `vitals run android --variant <název>`: build varianta včetně product flavors (`freeStagingDebug`), nebo jen build typ (`--variant staging`). V projektu s flavors se spouští varianta s flavor `isDefault = true`, jinak abecedně první.
+- `vitals run ios --configuration <název>`. Bez něj se použije konfigurace z Run akce schématu, stejně jako Product → Run v Xcode.
+- `vitals run --list` vypíše všechny platformy, varianty, schémata a konfigurace bez spouštění.
+- `vitals.toml`: `[run] target`, `android-variant` a `ios-configuration`.
+
+### Opraveno
+
+- `vitals run android` spouští aplikaci se správným applicationId, i když build typ nebo flavor přidává `applicationIdSuffix` (typicky `.debug`).
+- `vitals run ios` vidí i nesdílená schémata z `xcuserdata` a když schéma s názvem projektu neexistuje, ale aplikace má jediné jiné, použije to.
+
 ## [0.2.0]
 
 ### Přidáno
