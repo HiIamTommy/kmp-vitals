@@ -914,6 +914,8 @@ fn devices_and_run_on_selected_device() {
         .as_array()
         .unwrap()
         .iter()
+        // Na macOS přibudou skutečné simulátory z Xcode.
+        .filter(|d| d["platform"] == "android")
         .map(|d| d["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["Pixel_8_API_35", "Galaxy S23"]);
