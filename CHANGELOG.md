@@ -5,6 +5,18 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.8.0]
+
+### Přidáno
+
+- `vitals devices`: Android zařízení a emulátory (i vypnuté AVD), na macOS iOS simulátory a připojené iPhony. `--json`, `--all`.
+- `vitals devices boot <název>`: nastartuje emulátor nebo simulátor a počká, než naběhne.
+- `vitals run --device <název nebo id>`: spustí aplikaci na vybraném zařízení, platformu pozná podle něj a vypnutý emulátor nastartuje.
+
+### Změněno
+
+- `vitals run android` s víc připojenými zařízeními skončí ještě před buildem a vypíše je. Když není připojené nic a existuje emulátor, nastartuje ho.
+
 ## [0.7.0]
 
 ### Přidáno

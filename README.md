@@ -51,6 +51,9 @@ vitals run android --variant freeStaging   # jiná build varianta (nebo jen buil
 vitals run ios                # jen macOS: xcodebuild pro simulátor, instalace a spuštění
 vitals run ios --scheme "App Staging" --configuration Staging
 vitals run ios --simulator "iPhone 16 Pro"
+vitals run --device Pixel_8_API_35   # vybrané zařízení/emulátor/simulátor; vypnutý emulátor nastartuje
+vitals devices                # Android zařízení a emulátory, iOS simulátory a iPhony
+vitals devices boot "iPhone 16 Pro"
 vitals run desktop | web      # Compose desktop / wasmJs, pokud je projekt má
 vitals test                   # rychlé testy commonTest na JVM
 vitals test android | ios | all
@@ -87,6 +90,8 @@ Samotné `vitals run` spustí jedinou aplikaci projektu (čistý Android, čist�
 `vitals logs android` najde applicationId stejně jako `vitals run` (varianta, `applicationIdSuffix`) a z `adb logcat` vypíše jen řádky procesu aplikace. PID sleduje průběžně, takže výpis pokračuje i po restartu aplikace, a k tomu přidá systémové hlášky o jejím ukončení nebo ANR. Pád (`FATAL EXCEPTION`, nativní signál) je červeně a řádky z tvého balíčku tučně. `vitals crash android` přečte crash buffer zařízení (`logcat -b crash`) a ukáže poslední pád aplikace. Na iOS (jen macOS) čte `vitals logs ios` unified log ze spuštěného simulátoru pro proces aplikace; `println` z Kotlinu a `print` ze Swiftu tam nejsou, ty ukáže `--console` (aplikaci restartuje přes `simctl launch --console-pty`). `vitals crash ios` najde nejnovější crash report aplikace (`.ips` v `~/Library/Logs/DiagnosticReports`) a ukáže výjimku, důvod a rámce s kódem aplikace a KMP frameworku tučně. Fyzická iOS zařízení zatím Vitals neumí, na ně použij Console.app.
 
 `vitals clean all` sloučí všechny úrovně, které v projektu dávají smysl, ukáže velikost každé složky a celkem, před mazáním zastaví Gradle a Kotlin daemony (drží soubory) a nakonec vypíše, kolik místa uvolnil. Je to nejsilnější úklid: další build stáhne všechno znovu. Šetrnější je `vitals cache prune`: maže jen verze Gradle (`caches/<verze>`, `daemon/<verze>`, `wrapper/dists`) a Kotlin/Native (`kotlin-native-prebuilt-*`), které se `--days` dní (výchozí 30) nepoužily, DerivedData projektů, které už neexistují (podle `WorkspacePath`) nebo se dlouho neotevřely, a staré iOS DeviceSupport. Verze Gradle a Kotlinu, které používá aktuální projekt, nechá vždy.
+
+`vitals devices` vypíše připojená Android zařízení a běžící emulátory (`adb devices`), vypnuté emulátory (AVD z `emulator -list-avds`), na macOS i iOS simulátory a připojené iPhony (`xcrun devicectl`). `vitals run --device <název nebo id>` podle zařízení sám pozná platformu: Androidu předá zařízení přes `ANDROID_SERIAL` (Gradle i adb), vypnutý emulátor nejdřív nastartuje a počká, než naběhne; u iOS vybere simulátor. Názvy se porovnávají bez ohledu na velikost písmen a podtržítka (`--device "pixel 8 api 35"`). Bez `--device` a s víc připojenými Android zařízeními `vitals run` skončí s jejich seznamem ještě před buildem; když není připojené nic a existuje emulátor, nastartuje ho. Fyzické iPhony Vitals zobrazí, ale spouštět na nich zatím neumí (potřebují podepisování).
 
 Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické soubory, pár ms); vypíná se přes `--no-check`. Přepínač `--verbose` ukáže celý výstup Gradle, další argumenty pro Gradle jdou za `--` (`vitals build -- --scan`). Celý log každého běhu je v `.vitals/logs/`, doby buildů v `.vitals/history/`. Složka `.vitals/` má vlastní `.gitignore`.
 

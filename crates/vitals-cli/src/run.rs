@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use vitals_core::Project;
+use vitals_runner::devices::{DeviceKind, Platform as DevicePlatform};
 use vitals_runner::ios::{ConfigurationSource, IosPlan};
 use vitals_runner::tasks::{app_targets, choose_app_target, AppTarget, VariantInfo};
 use vitals_runner::variants::Variant;
@@ -23,6 +24,7 @@ pub struct RunArgs<'a> {
     pub scheme: Option<&'a str>,
     pub configuration: Option<&'a str>,
     pub simulator: Option<&'a str>,
+    pub device: Option<&'a str>,
     pub list: bool,
     pub exec: build::ExecOptions,
 }
@@ -48,15 +50,56 @@ fn shell_arg(s: &str) -> String {
     }
 }
 
-pub fn run(path: &Path, a: RunArgs) -> Result<i32> {
+pub fn run(path: &Path, mut a: RunArgs) -> Result<i32> {
     let (project, config) = build::load(path)?;
     if a.list {
         print_list(&project, &config);
         return Ok(0);
     }
 
+    // --device: podle zařízení se pozná platforma, emulátor se nastartuje.
+    if let Some(q) = a.device {
+        if a.simulator.is_some() {
+            bail!("použij jen --device (--simulator je starší název pro totéž u iOS)");
+        }
+        let d = crate::devices::resolve(&project.root, q)?;
+        let platform = match d.platform {
+            DevicePlatform::Android => AppTarget::Android,
+            DevicePlatform::Ios => AppTarget::Ios,
+        };
+        if let Some(t) = a.target {
+            if t != platform {
+                bail!(
+                    "{} je {} zařízení, ale spouštíš `vitals run {}`",
+                    d.name,
+                    platform.label(),
+                    t.name()
+                );
+            }
+        }
+        a.target = Some(platform);
+        match d.platform {
+            DevicePlatform::Android => {
+                let serial = crate::devices::prepare_android(&project.root, &d)?;
+                // Gradle (installDebug) i adb respektují ANDROID_SERIAL.
+                std::env::set_var("ANDROID_SERIAL", &serial);
+            }
+            DevicePlatform::Ios => {
+                if d.kind == DeviceKind::Physical {
+                    bail!(
+                        "spouštění na fyzickém iPhonu ({}) Vitals zatím neumí (potřebuje podepisování), použij simulátor nebo Xcode",
+                        d.name
+                    );
+                }
+                // RunArgs drží &str po celý běh příkazu, jednorázový leak nevadí.
+                a.simulator = Some(Box::leak(d.id.clone().into_boxed_str()));
+            }
+        }
+    }
+
     let android_only = a.variant.is_some();
-    let ios_only = a.scheme.is_some() || a.configuration.is_some() || a.simulator.is_some();
+    let ios_only = a.target.is_none()
+        && (a.scheme.is_some() || a.configuration.is_some() || a.simulator.is_some());
     let target = match a.target {
         Some(t) => t,
         None if android_only && ios_only => bail!(
@@ -153,12 +196,61 @@ fn run_gradle_app(
             app.name()
         );
     }
+    if target == RunTarget::Android {
+        choose_android_device(project)?;
+    }
     let plan = vitals_runner::plan_run(project, config, target, a.module, a.release, a.variant)?;
     if let Some(info) = &plan.variants {
         print_variants(info, &command_for(project, AppTarget::Android));
     }
     build::install_ctrlc();
     build::execute(project, config, plan, &a.exec)
+}
+
+/// Bez --device: s víc připojenými zařízeními se zeptá, bez žádného nastartuje emulátor.
+fn choose_android_device(project: &Project) -> Result<()> {
+    if std::env::var_os("ANDROID_SERIAL").is_some() {
+        return Ok(());
+    }
+    // Když adb nejde spustit, nic nekontroluj; chybu ukáže až instalace.
+    let Some(connected) = vitals_runner::devices::android_connected(&project.root) else {
+        return Ok(());
+    };
+    let online: Vec<_> = connected.iter().filter(|d| d.online).collect();
+    match online.len() {
+        1 => Ok(()),
+        0 => {
+            let avds = vitals_runner::devices::android_avds(&project.root, &connected);
+            let Some(avd) = avds.first() else {
+                eprintln!(
+                    "{} není připojené žádné Android zařízení ani emulátor. Připoj telefon s laděním přes USB, nebo vytvoř emulátor v Android Studiu (Device Manager).",
+                    style::yellow("Pozor:")
+                );
+                return Ok(());
+            };
+            let serial = crate::devices::prepare_android(&project.root, avd)?;
+            std::env::set_var("ANDROID_SERIAL", serial);
+            if avds.len() > 1 {
+                eprintln!(
+                    "  {}",
+                    style::dim(
+                        "Jiný emulátor: `vitals run --device <název>` (seznam `vitals devices`)."
+                    )
+                );
+            }
+            Ok(())
+        }
+        _ => {
+            let names: Vec<String> = online
+                .iter()
+                .map(|d| format!("{} ({})", d.name, d.id))
+                .collect();
+            bail!(
+                "je připojeno víc Android zařízení: {}. Vyber jedno přes `vitals run --device <název nebo serial>`.",
+                names.join(", ")
+            )
+        }
+    }
 }
 
 /// Příklad příkazu pro variantu: `--release` pro obyčejný release, jinak `--variant`.
