@@ -25,6 +25,14 @@ sim_state() {
     xcrun simctl list devices -j | jq -r --arg u "$1" '.devices[][] | select(.udid == $u) | .state'
 }
 
+# --- Diagnostika Xcode projektu ---
+echo "::group::Xcode projekt"
+find . -name project.pbxproj -not -path "*/.vitals/*" -not -path "*/build/*" | while read -r pbx; do
+    echo "$pbx"
+    grep -nE "INFOPLIST_KEY_|GENERATE_INFOPLIST|PRODUCT_BUNDLE_IDENTIFIER" "$pbx" | head -30
+done
+echo "::endgroup::"
+
 # --- Statická část ---
 expect_check_clean ios
 vt rules 0 rules
@@ -75,7 +83,19 @@ else
     expect_out "run v iOS projektu spustí iOS" "iOS"
 fi
 expect_out "run ios ohlásí běžící aplikaci" "Aplikace běží"
-if wait_for 30 app_running "$SIM1"; then ok "run ios: $BUNDLE běží v simulátoru"; else bad "run ios: $BUNDLE v simulátoru neběží"; fi
+if wait_for 30 app_running "$SIM1"; then
+    ok "run ios: $BUNDLE běží v simulátoru"
+else
+    bad "run ios: $BUNDLE v simulátoru neběží"
+    echo "::group::Diagnostika spuštění"
+    APP=$(find .vitals/ios-build/Build/Products -maxdepth 2 -name "*.app" | head -1)
+    [[ -n $APP ]] && plutil -p "$APP/Info.plist"
+    xcrun simctl spawn "$SIM1" launchctl list | grep -i uikitapplication || true
+    ls -t ~/Library/Logs/DiagnosticReports | head -3
+    IPS=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1)
+    [[ -n $IPS ]] && tail -n +2 "$IPS" | jq '{procName, exception, asi, termination}'
+    echo "::endgroup::"
+fi
 
 vt run-device 0 run ios --device "$SIM1_NAME" --no-check
 vt run-scheme-bad any run ios --scheme NeexistujiciSchema --no-check
