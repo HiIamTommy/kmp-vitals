@@ -215,7 +215,7 @@ fn android_logs(project: &Project, config: &Config, a: &LogsArgs) -> Result<i32>
             continue;
         };
         if let Some(c) = START_PROC.captures(&l.message) {
-            if &c[2] == app_id {
+            if c[2] == app_id {
                 if let Ok(p) = c[1].parse() {
                     pid.store(p, Ordering::SeqCst);
                 }
