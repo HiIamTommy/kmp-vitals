@@ -177,7 +177,7 @@ Je to pořád Gradle, takže runner, známé chyby, `daemons` a `clean` fungují
 - **`vitals test`:** bez argumentu spustí `testDebugUnitTest` ve všech Android modulech (a `test` v JVM modulech), `vitals test all` spustí `test` (unit testy všech variant). `vitals test ios` řekne, že projekt nemá iOS část.
 - **`vitals run android`:** stejné jako u KMP (`installDebug` + spuštění přes `adb`). `run ios`, `run desktop` a `run web` vrátí srozumitelnou chybu.
 - **`vitals lint`:** bez argumentu Android Lint + Kotlin lintery (detekt, ktlint, Spotless), bez hlášky o SwiftLintu. `vitals lint ios` jen oznámí, že projekt nemá iOS část.
-- **Další pravidla pro Android** (později): `targetSdk` pod požadavkem Google Play, `minSdk` vs. použité API, `android.nonTransitiveRClass`, R8/minifikace v release, `kapt` místo KSP, zastaralé `buildscript {}` místo `plugins {}`. Platí pro KMP i čistý Android, protože KMP projekt má Android část taky.
+- **Pravidla pro Android** (oblast `android`, hotové): targetSdk pod požadavkem Google Play, compileSdk vs. targetSdk, minSdk, `kapt` místo KSP, R8 v release, `namespace`, manifest (`exported`, cleartext, debuggable), hesla k podpisu. Zastaralé `buildscript {}` a `apply plugin:` hlídá BUILD-018. Platí pro KMP i čistý Android. Úplný seznam pravidel je v [RULES.md](RULES.md).
 
 ### Čistý iOS
 
@@ -218,7 +218,9 @@ Výstup `xcodebuild` čte stávající parser (chyby kompilátoru i selhané XCT
 | IOS-006 | Swift 4 a starší, `swift-tools-version` pod 5.5 |
 | IOS-007 | `ENABLE_USER_SCRIPT_SANDBOXING = YES` s build fází, která volá `./gradlew` (typicky KMP) |
 
-**Dál:** `.xcresult` přes `xcrun xcresulttool` (přehled testů), `xcodebuild -list -json` a `-showBuildSettings -json` pro přesnější model na macOS, SwiftFormat `--lint`, pravidla pro chybějící testovací target, `SWIFT_STRICT_CONCURRENCY` a CocoaPods vedle SPM pro stejnou knihovnu.
+Další pravidla (IOS-008 až IOS-017, TEST-004) jsou v [RULES.md](RULES.md): sdílené schéma, bitcode, `EXCLUDED_ARCHS`, App Transport Security, platforma v Podfile, `xcuserdata` v gitu, Carthage, napojení KMP frameworku na Xcode a chybějící testovací target.
+
+**Dál:** `.xcresult` přes `xcrun xcresulttool` (přehled testů), `xcodebuild -list -json` a `-showBuildSettings -json` pro přesnější model na macOS, SwiftFormat `--lint`, `SWIFT_STRICT_CONCURRENCY` a CocoaPods vedle SPM pro stejnou knihovnu.
 
 ## Přehled (`vitals status`)
 

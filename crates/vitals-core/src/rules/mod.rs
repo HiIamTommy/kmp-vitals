@@ -1,15 +1,19 @@
 //! Pravidla kontroly zdraví. Každé pravidlo má ID, oblast, výchozí závažnost
 //! a funkci, která nad modelem projektu vrátí nálezy.
 
+pub mod android;
 pub mod build;
 pub mod deps;
 pub mod ios;
+pub mod testing;
+pub mod ui;
 
 use std::path::PathBuf;
 
 use crate::finding::{Area, Finding, Severity};
 use crate::gradle::DependencyNotation;
-use crate::project::{Module, Project};
+use crate::project::{Module, Project, ProjectKind};
+use crate::ui::SharedUiMode;
 use crate::version::Version;
 
 /// Popis pravidla (stejný pro všechny jeho nálezy).
@@ -38,6 +42,12 @@ pub enum RuleScope {
     Kmp,
     /// Projekt s iOS aplikací v Xcode (čistý iOS i `iosApp` v KMP).
     Xcode,
+    /// Čistý iOS projekt (bez Gradle).
+    IosOnly,
+    /// Projekt s Android částí (čistý Android i Android target v KMP).
+    Android,
+    /// Projekt se sdíleným UI (Compose Multiplatform).
+    ComposeMp,
 }
 
 impl RuleScope {
@@ -47,6 +57,9 @@ impl RuleScope {
             RuleScope::Gradle => None,
             RuleScope::Kmp => Some("jen KMP"),
             RuleScope::Xcode => Some("iOS/Xcode"),
+            RuleScope::IosOnly => Some("jen čistý iOS"),
+            RuleScope::Android => Some("Android"),
+            RuleScope::ComposeMp => Some("Compose Multiplatform"),
         }
     }
 }
@@ -58,12 +71,21 @@ impl RuleMeta {
         self
     }
 
+    /// Nastaví rozsah pravidla.
+    pub const fn scoped(mut self, scope: RuleScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
     /// Platí pravidlo pro tento projekt?
     pub fn applies_to(&self, project: &Project) -> bool {
         match self.scope {
             RuleScope::Gradle => project.is_gradle(),
             RuleScope::Kmp => project.is_multiplatform(),
             RuleScope::Xcode => !project.ios_apps.is_empty(),
+            RuleScope::IosOnly => project.kind == ProjectKind::Ios,
+            RuleScope::Android => project.has_android(),
+            RuleScope::ComposeMp => project.shared_ui.mode != SharedUiMode::None,
         }
     }
 
@@ -109,6 +131,9 @@ pub fn all_rules() -> Vec<Box<dyn Rule>> {
     rules.extend(build::rules());
     rules.extend(deps::rules());
     rules.extend(ios::rules());
+    rules.extend(android::rules());
+    rules.extend(ui::rules());
+    rules.extend(testing::rules());
     rules
 }
 

@@ -148,6 +148,8 @@ pub struct IosApp {
     /// `.xcworkspace` (CocoaPods ho vyžaduje). Workspace uvnitř `.xcodeproj` se nepočítá.
     pub workspace: Option<PathBuf>,
     pub swift_files: Vec<PathBuf>,
+    /// `Info.plist` soubory aplikace a jejích targetů (relativně ke kořeni).
+    pub info_plists: Vec<PathBuf>,
     #[serde(skip)]
     pub pbxproj: Option<PbxProj>,
     /// `project.pbxproj` relativně ke kořeni.
@@ -211,6 +213,65 @@ impl Module {
             self.kind,
             ModuleKind::AndroidApp | ModuleKind::AndroidLibrary
         )
+    }
+
+    /// Modul s Android částí: AGP plugin (i nový KMP library plugin) nebo target `androidTarget()`.
+    pub fn has_android_part(&self) -> bool {
+        self.is_android()
+            || self.has_plugin(ANDROID_KMP_LIB_PLUGIN)
+            || self.script.as_ref().is_some_and(|s| {
+                s.targets
+                    .iter()
+                    .any(|t| t.kind == "androidTarget" || t.kind == "android")
+            })
+    }
+
+    /// Je modul Android aplikace (AGP `com.android.application`, i v KMP modulu)?
+    pub fn is_android_app(&self) -> bool {
+        self.kind == ModuleKind::AndroidApp || self.has_plugin(ANDROID_APP_PLUGIN)
+    }
+
+    /// `AndroidManifest.xml` modulu (`src/main`, v KMP `src/androidMain`), relativně ke kořeni.
+    pub fn android_manifests(&self, root: &Path) -> Vec<PathBuf> {
+        ["main", "androidMain"]
+            .iter()
+            .map(|s| self.dir.join("src").join(s).join("AndroidManifest.xml"))
+            .filter(|p| root.join(p).is_file())
+            .collect()
+    }
+
+    /// Celočíselná vlastnost Android DSL (`targetSdk = 35`, `targetSdkVersion 35`,
+    /// `compileSdk = libs.versions.android.compileSdk.get().toInt()`). Vrací hodnotu a řádek.
+    pub fn android_int(
+        &self,
+        names: &[&str],
+        catalog: Option<&VersionCatalog>,
+    ) -> Option<(u32, u32)> {
+        let script = self.script.as_ref()?;
+        for name in names {
+            let re = regex::Regex::new(&format!(
+                r#"\b{name}\s*(?:=|\()?\s*(?:(\d+)|libs\.versions\.([A-Za-z0-9_.]+?)\.get\(\)|["'](\d+)["'])"#
+            ))
+            .ok()?;
+            for c in re.captures_iter(&script.code) {
+                let line = script.line_at(c.get(0).unwrap().start());
+                let value = if let Some(n) = c.get(1).or(c.get(3)) {
+                    n.as_str().parse().ok()
+                } else {
+                    let alias = gradle::catalog::normalize_alias(&c[2]);
+                    catalog.and_then(|cat| {
+                        cat.versions
+                            .iter()
+                            .find(|(k, _)| gradle::catalog::normalize_alias(k) == alias)
+                            .and_then(|(_, v)| v.trim().parse().ok())
+                    })
+                };
+                if let Some(v) = value {
+                    return Some((v, line));
+                }
+            }
+        }
+        None
     }
 
     pub fn display_name(&self) -> &str {
@@ -374,6 +435,11 @@ impl Project {
     /// Android moduly (AGP aplikace a knihovny).
     pub fn android_modules(&self) -> impl Iterator<Item = &Module> {
         self.modules.iter().filter(|m| m.is_android())
+    }
+
+    /// Má projekt Android část: AGP modul, nebo KMP modul s Android targetem.
+    pub fn has_android(&self) -> bool {
+        self.modules.iter().any(Module::has_android_part)
     }
 
     /// Má projekt iOS část: Xcode aplikaci, nebo KMP modul s Apple targetem.
@@ -540,8 +606,12 @@ fn load_module(
         ModuleKind::AndroidApp
     } else if has(ANDROID_LIB_PLUGIN) {
         ModuleKind::AndroidLibrary
+    } else if let Some(kind) = convention_kind(&plugin_ids) {
+        kind
     } else if has(KOTLIN_JVM_PLUGIN) || has("java-library") || has("java") {
         ModuleKind::Jvm
+    } else if path != ":" {
+        layout_kind(root, &dir, script.as_ref())
     } else {
         ModuleKind::Other
     };
@@ -561,6 +631,58 @@ fn load_module(
         kind,
         source_sets,
     })
+}
+
+/// Druh modulu podle názvu convention pluginu z `build-logic`
+/// (`nowinandroid.android.application`, `myapp.kmp.library`).
+fn convention_kind(plugin_ids: &[String]) -> Option<ModuleKind> {
+    for id in plugin_ids {
+        let id = id.to_ascii_lowercase();
+        // Pluginy JetBrains, Googlu a Gradlu jsou známé, convention pluginy mají vlastní ID.
+        if id.starts_with("org.jetbrains.")
+            || id.starts_with("com.android.")
+            || id.starts_with("com.google.")
+            || !id.contains('.')
+        {
+            continue;
+        }
+        let parts: Vec<&str> = id.split(['.', '-', '_']).collect();
+        if parts
+            .iter()
+            .any(|p| *p == "multiplatform" || *p == "kmp" || *p == "kmm")
+        {
+            return Some(ModuleKind::Multiplatform);
+        }
+        if parts.contains(&"android") {
+            return Some(
+                if parts.contains(&"application") || parts.contains(&"app") {
+                    ModuleKind::AndroidApp
+                } else {
+                    ModuleKind::AndroidLibrary
+                },
+            );
+        }
+    }
+    None
+}
+
+/// Druh modulu podle složek a bloků, když plugin neprozradí nic (convention plugin
+/// s neobvyklým názvem, `apply plugin:` v Groovy).
+fn layout_kind(root: &Path, dir: &Path, script: Option<&BuildScript>) -> ModuleKind {
+    let src = root.join(dir).join("src");
+    if src.join("commonMain").is_dir() {
+        return ModuleKind::Multiplatform;
+    }
+    let android_block = script.is_some_and(|s| s.has_block("android"));
+    if android_block || src.join("main/AndroidManifest.xml").is_file() {
+        let is_app = script.is_some_and(|s| s.code.contains("applicationId"));
+        return if is_app {
+            ModuleKind::AndroidApp
+        } else {
+            ModuleKind::AndroidLibrary
+        };
+    }
+    ModuleKind::Other
 }
 
 fn detect_kind(modules: &[Module]) -> ProjectKind {
@@ -765,9 +887,15 @@ fn load_ios_app(root: &Path, rel: PathBuf) -> IosApp {
     schemes.dedup();
 
     let mut swift_files = Vec::new();
+    let mut info_plists = Vec::new();
     walk_files(root, &rel, &mut |p| {
         if p.extension().is_some_and(|e| e == "swift") {
             swift_files.push(p.to_path_buf());
+        } else if p
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with("Info.plist"))
+        {
+            info_plists.push(p.to_path_buf());
         }
     });
     IosApp {
@@ -779,6 +907,7 @@ fn load_ios_app(root: &Path, rel: PathBuf) -> IosApp {
         xcodeproj,
         workspace,
         swift_files,
+        info_plists,
         pbxproj,
         pbxproj_path,
         package,
@@ -789,6 +918,28 @@ fn load_ios_app(root: &Path, rel: PathBuf) -> IosApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn convention_plugin_kinds() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            convention_kind(&ids(&["nowinandroid.android.application"])),
+            Some(ModuleKind::AndroidApp)
+        );
+        assert_eq!(
+            convention_kind(&ids(&["nowinandroid.android.feature.impl"])),
+            Some(ModuleKind::AndroidLibrary)
+        );
+        assert_eq!(
+            convention_kind(&ids(&["myapp.kmp.library"])),
+            Some(ModuleKind::Multiplatform)
+        );
+        assert_eq!(
+            convention_kind(&ids(&["org.jetbrains.kotlin.plugin.serialization"])),
+            None
+        );
+        assert_eq!(convention_kind(&ids(&["com.google.devtools.ksp"])), None);
+    }
 
     #[test]
     fn strips_windows_verbatim_prefix() {

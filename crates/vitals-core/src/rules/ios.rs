@@ -10,6 +10,10 @@ use crate::project::{IosApp, Project};
 use crate::version::Version;
 use crate::xcode;
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 const fn meta(
     id: &'static str,
     severity: Severity,
@@ -103,6 +107,109 @@ pub fn rules() -> Vec<Box<dyn Rule>> {
                 Some("https://kotlinlang.org/docs/multiplatform/multiplatform-direct-integration.html"),
             ),
             check: script_sandboxing,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-008",
+                Severity::Info,
+                "Xcode projekt nemá sdílené schéma",
+                "Schémata, která Xcode vytvoří sám, leží v xcuserdata a nejsou v gitu. CI, xcodebuild a ostatní vývojáři je nevidí, takže `xcodebuild -scheme` i `vitals test` selžou.",
+                Some("https://developer.apple.com/documentation/xcode/customizing-the-build-schemes-for-a-project"),
+            ),
+            check: shared_scheme,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-009",
+                Severity::Warning,
+                "Zapnutý bitcode",
+                "Bitcode je od Xcode 14 deprecated, App Store ho nepřijímá a Kotlin/Native ho už neumí. ENABLE_BITCODE = YES jen zdržuje build a u KMP frameworku končí chybou.",
+                Some("https://developer.apple.com/documentation/xcode-release-notes/xcode-14-release-notes"),
+            ),
+            check: bitcode,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-010",
+                Severity::Warning,
+                "Vyřazená architektura arm64 (EXCLUDED_ARCHS, VALID_ARCHS)",
+                "Vyřazení arm64 pro simulátor je obezlička z doby Intel Maců. Na Apple Silicon pak aplikace běží jen přes Rosettu, nebo se v simulátoru vůbec nespustí. VALID_ARCHS je od Xcode 12 deprecated.",
+                Some("https://developer.apple.com/documentation/xcode/build-settings-reference#Excluded-Architectures"),
+            ),
+            check: excluded_archs,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-011",
+                Severity::Warning,
+                "App Transport Security je vypnutá",
+                "NSAllowsArbitraryLoads = true povolí nešifrované HTTP spojení na všechny domény. App Review to chce zdůvodnit a je to bezpečnostní riziko.",
+                Some("https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity"),
+            ),
+            check: arbitrary_loads,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-012",
+                Severity::Warning,
+                "Podfile nemá platformu nebo nesedí s deployment targetem",
+                "Bez `platform :ios` si CocoaPods vybere výchozí verzi a pody se mohou postavit pro jiný iOS než aplikace. Nižší platforma než deployment target vede k varováním a chybám linkování.",
+                Some("https://guides.cocoapods.org/syntax/podfile.html#platform"),
+            ),
+            check: podfile_platform,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-013",
+                Severity::Info,
+                ".gitignore nevyřazuje xcuserdata",
+                "xcuserdata obsahuje osobní nastavení Xcode (otevřené soubory, breakpointy, lokální schémata). V gitu vyrábí zbytečné konflikty.",
+                Some("https://github.com/github/gitignore/blob/main/Swift.gitignore"),
+            ),
+            check: gitignore_xcuserdata,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-014",
+                Severity::Info,
+                "Závislosti přes Carthage",
+                "Carthage se už téměř nevyvíjí a většina knihoven dnes podporuje Swift Package Manager, který je přímo v Xcode.",
+                Some("https://developer.apple.com/documentation/xcode/adding-package-dependencies-to-your-app"),
+            ),
+            check: carthage,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-015",
+                Severity::Warning,
+                "KMP framework není napojený na iOS aplikaci",
+                "iOS aplikace musí sdílený Kotlin kód dostat jako framework: build fází s embedAndSignAppleFrameworkForXcode, přes CocoaPods plugin, nebo jako XCFramework/SPM balíček. Jinak Swift nevidí `import Shared`.",
+                Some("https://kotlinlang.org/docs/multiplatform/multiplatform-ios-integration-overview.html"),
+            )
+            .kmp_only(),
+            check: kmp_framework_integration,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-016",
+                Severity::Error,
+                "Build fáze v Xcode volá neexistující Gradle modul",
+                "Skript v build fázi volá task modulu, který v settings.gradle(.kts) není (typicky po přejmenování `shared` na `composeApp`). iOS build pak spadne na „project not found“.",
+                Some("https://kotlinlang.org/docs/multiplatform/multiplatform-direct-integration.html"),
+            )
+            .kmp_only(),
+            check: embed_task_module,
+        },
+        FnRule {
+            meta: meta(
+                "IOS-017",
+                Severity::Warning,
+                "Framework má vyšší deployment target než aplikace",
+                "Framework z KMP (cocoapods.ios.deploymentTarget) nejde nalinkovat do aplikace, která podporuje starší iOS. Xcode build skončí varováním nebo chybou linkeru.",
+                Some("https://kotlinlang.org/docs/multiplatform/multiplatform-cocoapods-overview.html"),
+            )
+            .kmp_only(),
+            check: cocoapods_deployment_target,
         },
     ];
     list.into_iter()
@@ -351,6 +458,353 @@ fn script_sandboxing(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
                 ))
                 .fix("V Build Settings nastav User Script Sandboxing na No (ENABLE_USER_SCRIPT_SANDBOXING = NO).")
                 .at(path.clone(), Some(sandbox.line)),
+            );
+        }
+    }
+    out
+}
+
+fn shared_scheme(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for app in &p.ios_apps {
+        let Some(proj) = &app.xcodeproj else { continue };
+        if !app.schemes.is_empty() {
+            continue;
+        }
+        out.push(
+            meta.finding(format!("{} nemá žádné sdílené schéma.", app_label(app)))
+                .fix("V Xcode otevři Product > Scheme > Manage Schemes, u schématu aplikace zaškrtni Shared a commitni složku xcshareddata/xcschemes.")
+                .at(proj.clone(), None),
+        );
+    }
+    out
+}
+
+fn bitcode(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for app in &p.ios_apps {
+        let (Some(x), Some(path)) = (&app.pbxproj, &app.pbxproj_path) else {
+            continue;
+        };
+        if let Some(s) = x
+            .setting_values("ENABLE_BITCODE")
+            .find(|s| s.value == "YES")
+        {
+            out.push(
+                meta.finding(format!("{} má ENABLE_BITCODE = YES.", app_label(app)))
+                    .fix("V Build Settings nastav Enable Bitcode na No, nebo řádek smaž (výchozí je No).")
+                    .at(path.clone(), Some(s.line)),
+            );
+        }
+    }
+    out
+}
+
+fn excluded_archs(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for app in &p.ios_apps {
+        let (Some(x), Some(path)) = (&app.pbxproj, &app.pbxproj_path) else {
+            continue;
+        };
+        let excluded = x.settings.iter().find(|s| {
+            s.key.starts_with("EXCLUDED_ARCHS")
+                && s.value.split_whitespace().any(|a| a == "arm64")
+                && (s.key == "EXCLUDED_ARCHS" || s.key.contains("iphonesimulator"))
+        });
+        if let Some(s) = excluded {
+            out.push(
+                meta.finding(format!(
+                    "{} vyřazuje arm64 ({} = {}).",
+                    app_label(app),
+                    s.key,
+                    s.value
+                ))
+                .fix("Nastavení smaž. Když ho potřebuje nějaká závislost, aktualizuj ji na verzi s podporou arm64 simulátoru (XCFramework).")
+                .at(path.clone(), Some(s.line)),
+            );
+        }
+        if let Some(s) = x.setting_values("VALID_ARCHS").next() {
+            out.push(
+                meta.finding(format!(
+                    "{} nastavuje deprecated VALID_ARCHS.",
+                    app_label(app)
+                ))
+                .fix("VALID_ARCHS smaž. Architektury řídí ARCHS (výchozí hodnota stačí).")
+                .at(path.clone(), Some(s.line)),
+            );
+        }
+    }
+    out
+}
+
+static ARBITRARY_LOADS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<key>\s*NSAllowsArbitraryLoads\s*</key>\s*<true\s*/>").unwrap());
+
+fn arbitrary_loads(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for app in &p.ios_apps {
+        for plist in &app.info_plists {
+            let Some(text) = p.read_to_string(plist) else {
+                continue;
+            };
+            if let Some(m) = ARBITRARY_LOADS.find(&text) {
+                let line = text[..m.start()].matches('\n').count() as u32 + 1;
+                out.push(
+                    meta.finding(format!("{} povoluje NSAllowsArbitraryLoads.", plist.display()))
+                        .fix("Klíč smaž a výjimku povol jen pro konkrétní domény přes NSExceptionDomains (nejlépe jen v Debug konfiguraci).")
+                        .at(plist.clone(), Some(line)),
+                );
+            }
+        }
+    }
+    out
+}
+
+static POD_PLATFORM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?m)^\s*platform\s+:ios\s*(?:,\s*['"]([\d.]+)['"])?"#).unwrap());
+
+fn podfile_platform(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for app in &p.ios_apps {
+        let Some(podfile) = &app.podfile else {
+            continue;
+        };
+        let Some(text) = p.read_to_string(podfile) else {
+            continue;
+        };
+        let Some(c) = POD_PLATFORM.captures(&text) else {
+            out.push(
+                meta.finding(format!("{} nemá `platform :ios`.", podfile.display()))
+                    .fix("Na začátek Podfile přidej `platform :ios, '<deployment target aplikace>'`.")
+                    .at(podfile.clone(), Some(1)),
+            );
+            continue;
+        };
+        let line = text[..c.get(0).unwrap().start()].matches('\n').count() as u32 + 1;
+        let pod_v = c.get(1).and_then(|v| Version::parse(v.as_str()));
+        let app_v = app
+            .pbxproj
+            .as_ref()
+            .and_then(|x| xcode::min_version(x.setting_values("IPHONEOS_DEPLOYMENT_TARGET")));
+        if let (Some(pv), Some(av)) = (pod_v, app_v) {
+            if pv < av {
+                out.push(
+                    meta.finding(format!(
+                        "Podfile má platform :ios {pv}, aplikace ale cílí na iOS {av}."
+                    ))
+                    .fix(format!(
+                        "Nastav `platform :ios, '{av}'` a spusť `pod install`."
+                    ))
+                    .at(podfile.clone(), Some(line)),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn gitignore_xcuserdata(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for app in &p.ios_apps {
+        if app.xcodeproj.is_none() && app.workspace.is_none() {
+            continue;
+        }
+        let mut candidates = vec![std::path::PathBuf::from(".gitignore")];
+        if !app.dir.as_os_str().is_empty() {
+            candidates.push(app.dir.join(".gitignore"));
+        }
+        let texts: Vec<String> = candidates
+            .iter()
+            .filter_map(|c| p.read_to_string(c))
+            .collect();
+        // Bez .gitignore neví Vitals, jestli projekt git vůbec používá.
+        if texts.is_empty() {
+            continue;
+        }
+        if texts.iter().any(|t| t.contains("xcuserdata")) {
+            continue;
+        }
+        out.push(
+            meta.finding(format!("{}: .gitignore nevyřazuje xcuserdata.", app_label(app)))
+                .fix("Do .gitignore přidej `xcuserdata/` (a `DerivedData/`, `*.xcuserstate`). Už commitnuté soubory odeber přes `git rm -r --cached`.")
+                .at(".gitignore", None),
+        );
+    }
+    out
+}
+
+fn carthage(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    p.ios_apps
+        .iter()
+        .filter_map(|app| {
+            let c = app.cartfile.as_ref()?;
+            Some(
+                meta.finding(format!("{} používá Carthage.", app_label(app)))
+                    .fix("Přejdi u knihoven, které to umí, na Swift Package Manager (File > Add Package Dependencies).")
+                    .at(c.clone(), None),
+            )
+        })
+        .collect()
+}
+
+const COCOAPODS_PLUGIN: &str = "org.jetbrains.kotlin.native.cocoapods";
+
+/// KMP moduly s Apple targety.
+fn apple_modules(p: &Project) -> Vec<&crate::project::Module> {
+    p.multiplatform_modules()
+        .filter(|m| {
+            m.script.as_ref().is_some_and(|s| {
+                s.targets.iter().any(|t| {
+                    t.kind.starts_with("ios")
+                        || t.kind.starts_with("macos")
+                        || t.kind.starts_with("tvos")
+                        || t.kind.starts_with("watchos")
+                })
+            })
+        })
+        .collect()
+}
+
+static FRAMEWORK_DECL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:framework\s*[({]|XCFramework\s*\(|cocoapods\s*\{)").unwrap()
+});
+
+fn kmp_framework_integration(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let modules = apple_modules(p);
+    if modules.is_empty() || p.ios_apps.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let declares_framework = modules.iter().any(|m| {
+        m.has_plugin(COCOAPODS_PLUGIN)
+            || m.script
+                .as_ref()
+                .is_some_and(|s| FRAMEWORK_DECL.is_match(&s.code))
+    });
+    if !declares_framework {
+        let m = modules[0];
+        let mut f = meta
+            .finding(format!(
+                "{} má iOS targety, ale nedeklaruje žádný framework (binaries.framework, XCFramework ani cocoapods).",
+                m.display_name()
+            ))
+            .fix("K iOS targetům přidej `binaries.framework { baseName = \"Shared\"; isStatic = true }`.");
+        if let Some(b) = &m.build_file {
+            f = f.at(b.clone(), None);
+        }
+        out.push(f);
+    }
+    let cocoapods = modules.iter().any(|m| m.has_plugin(COCOAPODS_PLUGIN));
+    for app in &p.ios_apps {
+        let pbx_text = app
+            .pbxproj_path
+            .as_ref()
+            .and_then(|x| p.read_to_string(x))
+            .unwrap_or_default();
+        let direct = app.pbxproj.as_ref().is_some_and(|x| {
+            x.scripts
+                .iter()
+                .any(|s| s.script.contains("gradlew") || s.script.contains("embedAndSign"))
+        });
+        // Framework jako XCFramework, lokální nebo vzdálený SPM balíček (KMMBridge):
+        // u vzdáleného balíčku Vitals nepozná, jestli je to KMP, takže nic nehlásí.
+        let packaged = pbx_text.contains(".xcframework")
+            || pbx_text.contains("XCLocalSwiftPackageReference")
+            || app.pbxproj.as_ref().is_some_and(|x| !x.packages.is_empty());
+        let pods = cocoapods
+            || app
+                .podfile
+                .as_ref()
+                .and_then(|f| p.read_to_string(f))
+                .is_some_and(|t| t.contains(":path"));
+        if direct || packaged || pods || app.pbxproj.is_none() {
+            continue;
+        }
+        let mut f = meta
+            .finding(format!(
+                "{}: Xcode projekt nevolá Gradle a nelinkuje žádný framework z KMP.",
+                app_label(app)
+            ))
+            .fix("Přidej do targetu aplikace build fázi Run Script (před Compile Sources): `cd \"$SRCROOT/..\" && ./gradlew :shared:embedAndSignAppleFrameworkForXcode`.");
+        if let Some(x) = &app.pbxproj_path {
+            f = f.at(x.clone(), None);
+        }
+        out.push(f);
+    }
+    out
+}
+
+static EMBED_TASK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(:[A-Za-z0-9_\-:]*?):(?:embedAndSignAppleFrameworkForXcode|syncFramework|embedAndSignPodAppleFrameworkForXcode|assemble\w*XCFramework)\b").unwrap()
+});
+
+fn embed_task_module(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for app in &p.ios_apps {
+        let (Some(x), Some(path)) = (&app.pbxproj, &app.pbxproj_path) else {
+            continue;
+        };
+        for script in &x.scripts {
+            for c in EMBED_TASK.captures_iter(&script.script) {
+                let module = &c[1];
+                if p.module(module).is_some() {
+                    continue;
+                }
+                let known: Vec<&str> = p.multiplatform_modules().map(|m| m.path.as_str()).collect();
+                out.push(
+                    meta.finding(format!(
+                        "{}: build fáze volá modul {module}, který v projektu není.",
+                        app_label(app)
+                    ))
+                    .fix(if known.is_empty() {
+                        "Oprav cestu k modulu v build fázi Xcode projektu.".to_string()
+                    } else {
+                        format!(
+                            "Oprav cestu v build fázi na {} (KMP moduly: {}).",
+                            known[0],
+                            known.join(", ")
+                        )
+                    })
+                    .at(path.clone(), Some(script.line)),
+                );
+            }
+        }
+    }
+    out
+}
+
+static POD_DEPLOYMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\bios\.deploymentTarget\s*=\s*"([\d.]+)""#).unwrap());
+
+fn cocoapods_deployment_target(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let app_min = p
+        .ios_apps
+        .iter()
+        .filter_map(|a| a.pbxproj.as_ref())
+        .filter_map(|x| xcode::min_version(x.setting_values("IPHONEOS_DEPLOYMENT_TARGET")))
+        .min();
+    let Some(app_min) = app_min else {
+        return out;
+    };
+    for m in p.multiplatform_modules() {
+        let (Some(s), Some(b)) = (&m.script, &m.build_file) else {
+            continue;
+        };
+        let Some(c) = POD_DEPLOYMENT.captures(&s.code) else {
+            continue;
+        };
+        let Some(fw) = Version::parse(&c[1]) else {
+            continue;
+        };
+        if fw > app_min {
+            out.push(
+                meta.finding(format!(
+                    "{} staví framework pro iOS {fw}, aplikace ale podporuje už iOS {app_min}.",
+                    m.display_name()
+                ))
+                .fix(format!("Nastav `ios.deploymentTarget = \"{app_min}\"`, nebo zvyš deployment target aplikace."))
+                .at(b.clone(), Some(s.line_at(c.get(0).unwrap().start()))),
             );
         }
     }
