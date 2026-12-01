@@ -17,3 +17,4 @@ Thumbs.db
 # Lokální konfigurace a tajemství
 .env
 *.local.toml
+/e2e-out/

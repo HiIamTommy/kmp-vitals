@@ -1,0 +1,51 @@
+# Xcode projekt pro e2e testy Vitals. Generuje se v CI přes XcodeGen (`xcodegen generate`),
+# výsledný VitalsE2E.xcodeproj se necommituje.
+name: VitalsE2E
+options:
+  bundleIdPrefix: dev.vitals.e2e
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+targets:
+  VitalsE2E:
+    type: application
+    platform: iOS
+    sources: [VitalsE2E]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.vitals.e2e.ios
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+  VitalsE2ETests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [VitalsE2ETests]
+    dependencies:
+      - target: VitalsE2E
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.vitals.e2e.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/VitalsE2E.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/VitalsE2E"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  VitalsE2E:
+    build:
+      targets:
+        VitalsE2E: all
+        VitalsE2ETests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets: [VitalsE2ETests]
+    archive:
+      config: Release
