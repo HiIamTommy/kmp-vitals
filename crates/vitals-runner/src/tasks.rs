@@ -4,6 +4,8 @@
 use vitals_core::project::{ANDROID_APP_PLUGIN, COMPOSE_MP_PLUGIN};
 use vitals_core::{Config, Module, ModuleKind, Project};
 
+use crate::variants::{AndroidVariants, Variant};
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PlanError {
     #[error("projekt nemá žádný Android aplikační modul (plugin com.android.application)")]
@@ -26,6 +28,21 @@ pub struct GradlePlan {
     pub launch_android: Option<String>,
     /// Popis pro výstup (`:composeApp:installDebug`).
     pub label: String,
+    /// `vitals run android`: zvolená varianta a ostatní varianty modulu.
+    pub variants: Option<VariantInfo>,
+}
+
+/// Varianta, kterou `vitals run android` spouští, a jaké další modul má.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariantInfo {
+    pub module: String,
+    pub chosen: Variant,
+    /// Všechny varianty nalezené v build skriptu (včetně zvolené).
+    pub all: Vec<Variant>,
+    /// Zvolená přes `--variant`, `--release` nebo vitals.toml (ne výchozí debug).
+    pub explicit: bool,
+    /// Varianta z `--variant` v build skriptu není (může být z convention pluginu).
+    pub unknown: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +117,7 @@ pub fn plan_run(
     target: RunTarget,
     module: Option<&str>,
     release: bool,
+    variant: Option<&str>,
 ) -> Result<GradlePlan, PlanError> {
     match target {
         RunTarget::Android => {
@@ -115,13 +133,51 @@ pub fn plan_run(
                 apps,
                 PlanError::NoAndroidApp,
             )?;
-            let variant = if release { "Release" } else { "Debug" };
-            let install = task(m, &format!("install{variant}"));
-            let app_id = m.application_id().or_else(|| m.namespace());
+            let parsed = m
+                .script
+                .as_ref()
+                .map(AndroidVariants::parse)
+                .unwrap_or_default();
+            let wanted = variant.or(if release {
+                None
+            } else {
+                config.run.android_variant.as_deref()
+            });
+            let (chosen, unknown) = match wanted {
+                Some(name) => match parsed.find(name) {
+                    Some(v) => (v, false),
+                    None => (
+                        Variant {
+                            name: name.to_string(),
+                            flavors: Vec::new(),
+                            build_type: String::new(),
+                            app_id: None,
+                        },
+                        true,
+                    ),
+                },
+                None => (
+                    parsed.default_variant(if release { "release" } else { "debug" }),
+                    false,
+                ),
+            };
+            let install = task(m, &chosen.install_task());
+            let app_id = chosen
+                .app_id
+                .clone()
+                .or_else(|| m.application_id())
+                .or_else(|| m.namespace());
             Ok(GradlePlan {
                 label: install.clone(),
                 tasks: vec![install],
                 launch_android: app_id,
+                variants: Some(VariantInfo {
+                    module: m.path.clone(),
+                    all: parsed.variants(),
+                    explicit: wanted.is_some() || release,
+                    chosen,
+                    unknown,
+                }),
             })
         }
         RunTarget::Desktop => {
@@ -144,6 +200,7 @@ pub fn plan_run(
                 label: t.clone(),
                 tasks: vec![t],
                 launch_android: None,
+                variants: None,
             })
         }
         RunTarget::Web => {
@@ -171,9 +228,125 @@ pub fn plan_run(
                 label: t.clone(),
                 tasks: vec![t, "--continuous".into()],
                 launch_android: None,
+                variants: None,
             })
         }
     }
+}
+
+/// Co jde v projektu spustit přes `vitals run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppTarget {
+    Android,
+    Ios,
+    Desktop,
+    Web,
+}
+
+impl AppTarget {
+    pub fn name(self) -> &'static str {
+        match self {
+            AppTarget::Android => "android",
+            AppTarget::Ios => "ios",
+            AppTarget::Desktop => "desktop",
+            AppTarget::Web => "web",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AppTarget::Android => "Android",
+            AppTarget::Ios => "iOS",
+            AppTarget::Desktop => "desktop",
+            AppTarget::Web => "web",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AppTarget> {
+        match s.trim().to_lowercase().as_str() {
+            "android" => Some(AppTarget::Android),
+            "ios" => Some(AppTarget::Ios),
+            "desktop" | "jvm" => Some(AppTarget::Desktop),
+            "web" | "wasm" | "js" => Some(AppTarget::Web),
+            _ => None,
+        }
+    }
+}
+
+/// Aplikace, které projekt má, v pořadí Android, iOS, desktop, web.
+pub fn app_targets(project: &Project) -> Vec<AppTarget> {
+    let mut out = Vec::new();
+    if project
+        .modules
+        .iter()
+        .any(|m| m.kind == ModuleKind::AndroidApp || m.has_plugin(ANDROID_APP_PLUGIN))
+    {
+        out.push(AppTarget::Android);
+    }
+    if !project.ios_apps.is_empty() {
+        out.push(AppTarget::Ios);
+    }
+    let kmp_ui = || {
+        project
+            .multiplatform_modules()
+            .filter(|m| m.has_plugin(COMPOSE_MP_PLUGIN))
+    };
+    if kmp_ui().any(|m| target_kinds(m).contains(&"jvm")) {
+        out.push(AppTarget::Desktop);
+    }
+    if kmp_ui().any(|m| {
+        let k = target_kinds(m);
+        k.contains(&"wasmJs") || k.contains(&"js")
+    }) {
+        out.push(AppTarget::Web);
+    }
+    out
+}
+
+/// Výběr cíle pro samotné `vitals run`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetChoice {
+    pub target: AppTarget,
+    /// Ostatní aplikace v projektu, které jde spustit jménem.
+    pub others: Vec<AppTarget>,
+    /// Cíl přišel z vitals.toml (`[run] target`).
+    pub from_config: bool,
+}
+
+/// Vybere, co spustit, když `vitals run` dostane jen projekt: jediná aplikace v projektu,
+/// `[run] target` z vitals.toml, jinak Android (jde všude a nepotřebuje Mac).
+pub fn choose_app_target(project: &Project, config: &Config) -> Result<TargetChoice, PlanError> {
+    let available = app_targets(project);
+    if available.is_empty() {
+        return Err(PlanError::Unsupported(format!(
+            "projekt ({}) nemá aplikaci, kterou by šlo spustit (Android aplikaci, Xcode projekt ani desktop/web target s Compose Multiplatform)",
+            project.kind.label()
+        )));
+    }
+    if let Some(name) = config.run.target.as_deref() {
+        let wanted = AppTarget::parse(name).ok_or_else(|| {
+            PlanError::Unsupported(format!(
+                "[run] target = \"{name}\" ve vitals.toml není platný cíl (android, ios, desktop, web)"
+            ))
+        })?;
+        if !available.contains(&wanted) {
+            return Err(PlanError::Unsupported(format!(
+                "[run] target = \"{name}\" ve vitals.toml, ale projekt {} aplikaci nemá",
+                wanted.label()
+            )));
+        }
+        return Ok(TargetChoice {
+            target: wanted,
+            others: available.into_iter().filter(|t| *t != wanted).collect(),
+            from_config: true,
+        });
+    }
+    let target = available[0];
+    Ok(TargetChoice {
+        target,
+        others: available[1..].to_vec(),
+        from_config: false,
+    })
 }
 
 /// Moduly, ve kterých se spouští testy.
@@ -272,6 +445,7 @@ pub fn plan_test(
         label: format!("test {}", tasks.join(" ")),
         tasks,
         launch_android: None,
+        variants: None,
     })
 }
 
@@ -285,6 +459,7 @@ pub fn plan_build(release: bool) -> GradlePlan {
         label: t.into(),
         tasks: vec![t.into()],
         launch_android: None,
+        variants: None,
     }
 }
 
@@ -303,7 +478,15 @@ mod tests {
     #[test]
     fn run_android() {
         let p = fixture("compose-mp");
-        let plan = plan_run(&p, &Config::default(), RunTarget::Android, None, false).unwrap();
+        let plan = plan_run(
+            &p,
+            &Config::default(),
+            RunTarget::Android,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
         assert_eq!(plan.tasks, [":composeApp:installDebug"]);
         assert_eq!(
             plan.launch_android.as_deref(),
@@ -311,7 +494,7 @@ mod tests {
         );
 
         let p = fixture("no-ui");
-        let plan = plan_run(&p, &Config::default(), RunTarget::Android, None, true).unwrap();
+        let plan = plan_run(&p, &Config::default(), RunTarget::Android, None, true, None).unwrap();
         assert_eq!(plan.tasks, [":androidApp:installRelease"]);
         assert_eq!(plan.launch_android.as_deref(), Some("com.example.noui"));
 
@@ -321,7 +504,8 @@ mod tests {
                 &Config::default(),
                 RunTarget::Android,
                 Some("nope"),
-                false
+                false,
+                None
             ),
             Err(PlanError::UnknownModule(":nope".into()))
         );
@@ -363,7 +547,7 @@ mod tests {
     fn android_only_project() {
         let p = fixture("android-only");
         let c = Config::default();
-        let plan = plan_run(&p, &c, RunTarget::Android, None, false).unwrap();
+        let plan = plan_run(&p, &c, RunTarget::Android, None, false, None).unwrap();
         assert_eq!(plan.tasks, [":app:installDebug"]);
         assert_eq!(
             plan.launch_android.as_deref(),
@@ -393,7 +577,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(
-            plan_run(&p, &c, RunTarget::Desktop, None, false),
+            plan_run(&p, &c, RunTarget::Desktop, None, false, None),
             Err(PlanError::Unsupported(_))
         ));
     }
@@ -402,7 +586,14 @@ mod tests {
     fn no_desktop_target() {
         let p = fixture("compose-mp");
         assert!(matches!(
-            plan_run(&p, &Config::default(), RunTarget::Desktop, None, false),
+            plan_run(
+                &p,
+                &Config::default(),
+                RunTarget::Desktop,
+                None,
+                false,
+                None
+            ),
             Err(PlanError::Unsupported(_))
         ));
     }

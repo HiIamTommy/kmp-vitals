@@ -46,6 +46,8 @@ pub struct PbxProj {
     pub scripts: Vec<ShellScript>,
     /// `productType` všech targetů (`com.apple.product-type.application`, ...).
     pub product_types: Vec<String>,
+    /// Názvy build konfigurací (`Debug`, `Release`, `Staging`), v pořadí z projektu.
+    pub configurations: Vec<String>,
 }
 
 static SETTING: LazyLock<Regex> = LazyLock::new(|| {
@@ -141,6 +143,11 @@ impl PbxProj {
                         }
                     }
                     (Some("PBXNativeTarget"), "productType") => out.product_types.push(value),
+                    (Some("XCBuildConfiguration"), "name")
+                        if !out.configurations.contains(&value) =>
+                    {
+                        out.configurations.push(value);
+                    }
                     _ => {}
                 }
             }
@@ -282,6 +289,54 @@ pub fn shared_schemes(container: &Path) -> Vec<String> {
     out
 }
 
+/// Schémata, která si Xcode vytvořil jen pro uživatele (`xcuserdata/*/xcschemes`).
+/// Nesdílená schémata nejsou v gitu, ale lokálně `xcodebuild` vidí i je.
+pub fn user_schemes(container: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for user in fs::read_dir(container.join("xcuserdata"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        for e in fs::read_dir(user.path().join("xcschemes"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if let Some(name) = n.strip_suffix(".xcscheme") {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Soubor schématu (sdíleného nebo uživatelského) v projektu nebo workspace.
+pub fn find_scheme_file(container: &Path, scheme: &str) -> Option<std::path::PathBuf> {
+    let file = format!("{scheme}.xcscheme");
+    let shared = container.join("xcshareddata/xcschemes").join(&file);
+    if shared.is_file() {
+        return Some(shared);
+    }
+    fs::read_dir(container.join("xcuserdata"))
+        .ok()?
+        .flatten()
+        .map(|u| u.path().join("xcschemes").join(&file))
+        .find(|p| p.is_file())
+}
+
+static LAUNCH_CONFIG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"<LaunchAction\b[^>]*?\bbuildConfiguration\s*=\s*"([^"]+)""#).unwrap()
+});
+
+/// Konfigurace, se kterou schéma spouští aplikaci (Run akce, v Xcode Product → Run).
+pub fn scheme_launch_configuration(xcscheme: &str) -> Option<String> {
+    LAUNCH_CONFIG.captures(xcscheme).map(|c| c[1].to_string())
+}
+
 /// Nejnižší verze z hodnot build settingu (`15.0`, `"17.2"`).
 pub fn min_version<'a>(values: impl Iterator<Item = &'a Setting>) -> Option<Version> {
     values.filter_map(|s| Version::parse(&s.value)).min()
@@ -361,6 +416,29 @@ mod tests {
         assert_eq!(p.packages[0].kind.as_deref(), Some("upToNextMajorVersion"));
         assert!(p.has_test_target());
         assert_eq!(p.product_types.len(), 2);
+        assert_eq!(p.configurations, ["Debug"]);
+    }
+
+    #[test]
+    fn scheme_files_and_launch_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path().join("App.xcodeproj");
+        fs::create_dir_all(c.join("xcshareddata/xcschemes")).unwrap();
+        fs::create_dir_all(c.join("xcuserdata/tom.xcuserdatad/xcschemes")).unwrap();
+        fs::write(c.join("xcshareddata/xcschemes/App.xcscheme"), "").unwrap();
+        fs::write(
+            c.join("xcuserdata/tom.xcuserdatad/xcschemes/App Staging.xcscheme"),
+            "<Scheme>\n   <LaunchAction\n      buildConfiguration = \"Staging\"\n      launchStyle = \"0\">\n</Scheme>",
+        )
+        .unwrap();
+        assert_eq!(shared_schemes(&c), ["App"]);
+        assert_eq!(user_schemes(&c), ["App Staging"]);
+        let f = find_scheme_file(&c, "App Staging").unwrap();
+        assert_eq!(
+            scheme_launch_configuration(&fs::read_to_string(f).unwrap()).as_deref(),
+            Some("Staging")
+        );
+        assert!(find_scheme_file(&c, "Nope").is_none());
     }
 
     #[test]

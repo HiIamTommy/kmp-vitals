@@ -13,6 +13,7 @@ pub mod known;
 pub mod lint;
 pub mod output;
 pub mod tasks;
+pub mod variants;
 
 pub use gradle::{run_gradle, run_logged, RunError, RunOutcome, Stream};
 pub use output::{BuildSummary, Diagnostic, DiagnosticSeverity, Event};

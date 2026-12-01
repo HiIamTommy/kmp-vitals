@@ -192,24 +192,106 @@ pub struct IosPlan {
     pub configuration: String,
     /// Kam xcodebuild ukládá výstupy (`.vitals/ios-build`).
     pub derived_data: PathBuf,
+    /// Schémata projektu (sdílená i uživatelská, bez `Pods-*`).
+    pub schemes: Vec<String>,
+    /// Build konfigurace z `project.pbxproj` (`Debug`, `Release`, ...).
+    pub configurations: Vec<String>,
+    /// Odkud je konfigurace: argument/vitals.toml, `--release`, Run akce schématu, výchozí.
+    pub configuration_source: ConfigurationSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigurationSource {
+    /// `--configuration` nebo `[run] ios-configuration`.
+    Explicit,
+    Release,
+    /// Run akce schématu (to, co spustí Product → Run v Xcode).
+    Scheme,
+    Default,
+}
+
+/// Schémata a konfigurace iOS aplikace (pro výběr a pro výpis možností).
+fn app_schemes(project: &Project) -> (Vec<PathBuf>, Vec<String>, Vec<String>) {
+    let Some(app) = project
+        .ios_apps
+        .iter()
+        .find(|a| a.workspace.is_some() || a.xcodeproj.is_some() || a.package.is_some())
+    else {
+        return Default::default();
+    };
+    let containers: Vec<PathBuf> = app
+        .xcodeproj
+        .iter()
+        .chain(app.workspace.iter())
+        .map(|c| project.root.join(c))
+        .collect();
+    let mut schemes: Vec<String> = app.schemes.clone();
+    for c in &containers {
+        schemes.extend(vitals_core::xcode::user_schemes(c));
+    }
+    schemes.retain(|s| !s.starts_with("Pods-") && s != "Pods");
+    schemes.sort();
+    schemes.dedup();
+    let configurations = app
+        .pbxproj
+        .as_ref()
+        .map(|p| p.configurations.clone())
+        .unwrap_or_default();
+    (containers, schemes, configurations)
 }
 
 pub fn plan_ios(
     project: &Project,
     config: &Config,
     scheme: Option<&str>,
+    configuration: Option<&str>,
     release: bool,
 ) -> Result<IosPlan, String> {
     let container = find_container(project)?;
+    let (containers, schemes, configurations) = app_schemes(project);
     let scheme = scheme
         .map(str::to_string)
         .or_else(|| config.run.ios_scheme.clone())
-        .unwrap_or_else(|| container.default_scheme());
+        .unwrap_or_else(|| {
+            let stem = container.default_scheme();
+            // Když schéma s názvem projektu není, ale aplikace má jediné jiné, vezmi to.
+            let apps: Vec<&String> = schemes
+                .iter()
+                .filter(|s| !s.ends_with("Tests") && !s.ends_with("UITests"))
+                .collect();
+            if schemes.is_empty() || schemes.contains(&stem) || apps.len() != 1 {
+                stem
+            } else {
+                apps[0].clone()
+            }
+        });
+    let explicit = configuration.map(str::to_string).or_else(|| {
+        (!release)
+            .then(|| config.run.ios_configuration.clone())
+            .flatten()
+    });
+    let (configuration, configuration_source) = if let Some(c) = explicit {
+        (c, ConfigurationSource::Explicit)
+    } else if release {
+        ("Release".to_string(), ConfigurationSource::Release)
+    } else if let Some(c) = containers
+        .iter()
+        .find_map(|c| vitals_core::xcode::find_scheme_file(c, &scheme))
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| vitals_core::xcode::scheme_launch_configuration(&t))
+    {
+        (c, ConfigurationSource::Scheme)
+    } else {
+        ("Debug".to_string(), ConfigurationSource::Default)
+    };
     Ok(IosPlan {
         container,
         scheme,
-        configuration: if release { "Release" } else { "Debug" }.into(),
+        configuration,
         derived_data: PathBuf::from(".vitals").join("ios-build"),
+        schemes,
+        configurations,
+        configuration_source,
     })
 }
 
@@ -518,12 +600,23 @@ mod tests {
     #[test]
     fn plans_pure_ios_project() {
         let project = fixture("ios-only");
-        let plan = plan_ios(&project, &Config::default(), None, true).unwrap();
+        let plan = plan_ios(&project, &Config::default(), None, None, true).unwrap();
         assert_eq!(
             plan.container,
             XcodeContainer::Project(PathBuf::from("Notes.xcodeproj"))
         );
         assert_eq!(plan.scheme, "Notes");
+        assert_eq!(plan.configuration_source, ConfigurationSource::Release);
+        assert_eq!(plan.configurations, ["Debug", "Release"]);
+        assert_eq!(plan.schemes, ["Notes"]);
+        let debug = plan_ios(&project, &Config::default(), None, None, false).unwrap();
+        assert_eq!(debug.configuration, "Debug");
+        assert_eq!(debug.configuration_source, ConfigurationSource::Scheme);
+        let custom = plan_ios(&project, &Config::default(), None, Some("Staging"), true).unwrap();
+        assert_eq!(custom.configuration, "Staging");
+        assert!(custom
+            .products_dir(&project.root)
+            .ends_with("Build/Products/Staging-iphonesimulator"));
         let mut args = plan.args_for(XcodeAction::Build, None);
         // xcodebuild běží jen na macOS; na Windows má cesta v testu zpětná lomítka.
         args[9] = args[9].replace('\\', "/");
@@ -556,7 +649,7 @@ mod tests {
         )
         .unwrap();
         let project = Project::load(dir.path()).unwrap();
-        let plan = plan_ios(&project, &Config::default(), None, false).unwrap();
+        let plan = plan_ios(&project, &Config::default(), None, None, false).unwrap();
         assert_eq!(plan.scheme, "Kit");
         assert_eq!(plan.container.workdir(&project.root), project.root);
         assert_eq!(plan.args_for(XcodeAction::Test, None)[0], "-scheme");
@@ -661,7 +754,7 @@ Test case 'NotesTests.testB()' skipped on 'Clone 1 of iPhone 16 Pro - Notes (1)'
     fn plans_xcodebuild_for_fixture() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/compose-mp");
         let project = Project::load(&root).unwrap();
-        let plan = plan_ios(&project, &Config::default(), None, false).unwrap();
+        let plan = plan_ios(&project, &Config::default(), None, None, false).unwrap();
         assert_eq!(
             plan.container,
             XcodeContainer::Project(PathBuf::from("iosApp/iosApp.xcodeproj"))

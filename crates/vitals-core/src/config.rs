@@ -11,8 +11,11 @@
 //! exclude = ["legacy/**", "samples/**"]
 //!
 //! [run]
+//! target = "ios"                # co spustí samotné `vitals run` v KMP projektu
 //! android-module = ":composeApp"
+//! android-variant = "freeDebug"
 //! ios-simulator = "iPhone 16 Pro"
+//! ios-configuration = "Debug"
 //! ```
 
 use std::collections::BTreeMap;
@@ -49,14 +52,21 @@ pub struct PathsConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct RunConfig {
+    /// Co spustí samotné `vitals run`, když projekt umí víc platforem
+    /// (`android`, `ios`, `desktop`, `web`). Výchozí je Android.
+    pub target: Option<String>,
     /// Gradle cesta aplikačního modulu pro `vitals run android`.
     pub android_module: Option<String>,
+    /// Výchozí varianta pro `vitals run android` (`freeDebug`). Výchozí je debug.
+    pub android_variant: Option<String>,
     /// Modul, jehož testy spouští `vitals test`.
     pub test_module: Option<String>,
     /// Xcode schéma pro `vitals run ios` (výchozí je název Xcode projektu).
     pub ios_scheme: Option<String>,
     /// Název nebo UDID simulátoru pro `vitals run ios`.
     pub ios_simulator: Option<String>,
+    /// Xcode konfigurace pro `vitals run ios`. Výchozí je konfigurace Run akce schématu (Debug).
+    pub ios_configuration: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
