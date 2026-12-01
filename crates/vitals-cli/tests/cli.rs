@@ -685,3 +685,89 @@ fn deps_reports_and_updates_from_repository() {
     assert!(catalog.contains("ktor = \"3.1.0\""), "{catalog}");
     assert!(catalog.contains("kotlin = \"2.1.0\""), "{catalog}");
 }
+
+/// Falešné Android SDK s `adb`, který vrací připravený logcat.
+#[cfg(unix)]
+fn fake_adb_sdk() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let sdk = tempfile::tempdir().unwrap();
+    let tools = sdk.path().join("platform-tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let crash = "--------- beginning of crash\n\
+12-01 19:45:01.123  4321  4321 E AndroidRuntime: FATAL EXCEPTION: main\n\
+12-01 19:45:01.123  4321  4321 E AndroidRuntime: Process: com.example.androidonly, PID: 4321\n\
+12-01 19:45:01.123  4321  4321 E AndroidRuntime: java.lang.IllegalStateException: Boom\n\
+12-01 19:45:01.123  4321  4321 E AndroidRuntime: \tat com.example.androidonly.MainActivity.onCreate(MainActivity.kt:12)\n\
+12-01 19:45:01.123  4321  4321 E AndroidRuntime: \tat android.app.Activity.performCreate(Activity.java:8000)\n";
+    let live = "12-01 19:45:00.000  1000  1000 I ActivityManager: Start proc 4321:com.example.androidonly/u0a1 for activity\n\
+12-01 19:45:00.100  4321  4321 D MainActivity: ahoj z aplikace\n\
+12-01 19:45:00.200  999  999 D OtherApp: cizí řádek\n\
+12-01 19:45:00.300  4321  4321 W MainActivity: varování\n";
+    let script = format!(
+        "#!/bin/sh\n\
+if [ \"$1\" = \"-s\" ]; then shift; shift; fi\n\
+case \"$1 $2 $3\" in\n\
+  \"get-state  \") echo device ;;\n\
+  \"shell pidof -s\") echo 4321 ;;\n\
+  \"logcat -d -b\") printf '%s' '{crash}' ;;\n\
+  \"logcat -c \") ;;\n\
+  \"logcat -v threadtime\") printf '%s' '{live}' ;;\n\
+  *) echo \"neznámé: $*\" >&2; exit 1 ;;\n\
+esac\n"
+    );
+    let adb = tools.join("adb");
+    std::fs::write(&adb, script).unwrap();
+    std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sdk
+}
+
+#[cfg(unix)]
+#[test]
+fn crash_android_shows_last_crash() {
+    let sdk = fake_adb_sdk();
+    let p = fixture("android-only");
+    let (code, out, err) = vitals_env(
+        &["-C", p.to_str().unwrap(), "crash"],
+        &[("ANDROID_HOME", sdk.path().to_str().unwrap())],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("java.lang.IllegalStateException: Boom"),
+        "{out}"
+    );
+    assert!(out.contains("MainActivity.kt:12"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn logs_android_filters_by_app_pid() {
+    let sdk = fake_adb_sdk();
+    let p = fixture("android-only");
+    let (code, out, err) = vitals_env(
+        &["-C", p.to_str().unwrap(), "logs", "android", "--level", "d"],
+        &[("ANDROID_HOME", sdk.path().to_str().unwrap())],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("ahoj z aplikace"), "{out}");
+    assert!(out.contains("varování"), "{out}");
+    assert!(!out.contains("cizí řádek"), "{out}");
+    let (_, out, _) = vitals_env(
+        &["-C", p.to_str().unwrap(), "logs", "--level", "w"],
+        &[("ANDROID_HOME", sdk.path().to_str().unwrap())],
+    );
+    assert!(
+        !out.contains("ahoj z aplikace") && out.contains("varování"),
+        "{out}"
+    );
+}
+
+#[test]
+fn logs_ios_needs_macos() {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let p = fixture("ios-only");
+    let (code, _, err) = vitals(&["-C", p.to_str().unwrap(), "crash", "ios"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("macOS"), "{err}");
+}

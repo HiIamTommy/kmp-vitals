@@ -12,6 +12,7 @@ pub mod gradle;
 pub mod ios;
 pub mod known;
 pub mod lint;
+pub mod logs;
 pub mod output;
 pub mod tasks;
 pub mod variants;
