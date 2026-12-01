@@ -371,7 +371,8 @@ mod tests {
         fs::create_dir_all(root.join(".vitals/ios-build/Build")).unwrap();
         fs::write(root.join(".vitals/ios-build/Build/x"), vec![0u8; 10]).unwrap();
         let project = Project::load(root).unwrap();
-        let ios_build = root.join(".vitals/ios-build");
+        // Project.root je kanonická cesta (na Windows se liší od cesty tempdir).
+        let ios_build = project.root.join(".vitals").join("ios-build");
         assert!(plan(&project, CleanLevel::DerivedData)
             .paths
             .contains(&ios_build));
