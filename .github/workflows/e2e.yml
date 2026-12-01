@@ -46,8 +46,8 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
         with:
-          # Statické fixtures mají prázdný gradle-wrapper.jar (Gradle v nich neběží).
-          allow-checksums: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+          # Statické fixtures mají prázdný gradle-wrapper.jar (Gradle v nich neběží), validace by selhala.
+          validate-wrappers: false
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -111,7 +111,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         if: matrix.project == 'kmp-app'
         with:
-          allow-checksums: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+          validate-wrappers: false
       - name: Kotlin/Native cache
         if: matrix.project == 'kmp-app'
         uses: actions/cache@v4
