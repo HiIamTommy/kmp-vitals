@@ -964,20 +964,13 @@ fn insert_plist_true(text: &str, key: &str) -> Option<String> {
 fn frame_duration(plan: &mut FixPlan, p: &Project) {
     let rule = "UI-001";
     for app in &p.ios_apps {
-        let already = app.pbxproj.as_ref().is_some_and(|x| {
-            x.setting_values("INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone")
-                .any(|s| s.value.eq_ignore_ascii_case("YES"))
-        });
-        if already {
-            continue;
-        }
         let plists: Vec<&PathBuf> = app
             .info_plists
             .iter()
             .filter(|f| !f.to_string_lossy().contains("Tests"))
             .collect();
         let Some(plist) = plists.first() else {
-            plan.skip(rule, "Aplikace nemá vlastní Info.plist, v Xcode přidej do Build Settings INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone = YES.");
+            plan.skip(rule, "Aplikace nemá vlastní Info.plist. Build setting INFOPLIST_KEY_… tenhle klíč do Info.plist nezapíše, přidej ho v Xcode: Target → Info → Custom iOS Target Properties, CADisableMinimumFrameDurationOnPhone (Boolean) = YES.");
             continue;
         };
         let ok = plan.edit(
