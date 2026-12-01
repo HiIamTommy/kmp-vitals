@@ -5,6 +5,12 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.1.1]
+
+### Opraveno
+
+- `vitals run ios` na Xcode 27: okno simulátoru se otevírá přes Device Hub (nástupce aplikace Simulator). Aplikace se hledá v aktivním Xcode (`xcode-select -p`), pak podle bundle ID a nakonec podle názvu (Device Hub, Simulator). Když se okno otevřít nepodaří, `vitals` vypíše varování a aplikaci v simulátoru přesto nainstaluje a spustí.
+
 ## [0.1.0]
 
 První vydání.

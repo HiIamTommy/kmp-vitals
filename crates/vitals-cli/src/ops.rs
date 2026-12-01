@@ -345,7 +345,9 @@ pub fn run_ios(path: &Path, args: IosArgs) -> Result<i32> {
         sim.name,
         sim.runtime.replace('-', ".").replacen('.', " ", 1)
     );
-    ios::boot(&sim).map_err(anyhow::Error::msg)?;
+    if let Some(warning) = ios::boot(&sim).map_err(anyhow::Error::msg)? {
+        eprintln!("{} {warning}", style::yellow("!"));
+    }
 
     let xc_args = plan.xcodebuild_args(&sim);
     let mut cmd = std::process::Command::new("xcodebuild");

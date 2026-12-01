@@ -280,16 +280,110 @@ pub fn list_simulators() -> Result<Vec<Simulator>, String> {
     parse_simctl(&json)
 }
 
-/// Nastartuje simulátor (pokud neběží) a otevře aplikaci Simulator.
-pub fn boot(sim: &Simulator) -> Result<(), String> {
+/// Nastartuje simulátor (pokud neběží) a zkusí ukázat jeho okno.
+///
+/// Bootování, instalace i spuštění jdou přes `xcrun simctl` a okno k nim není potřeba.
+/// Okno je jen pro pohodlí, takže když se ho nepodaří otevřít, vrátí se varování
+/// (`Ok(Some(..))`) a běh pokračuje.
+pub fn boot(sim: &Simulator) -> Result<Option<String>, String> {
     if !sim.booted {
         run_ok(
             Command::new("xcrun").args(["simctl", "boot", &sim.udid]),
             "xcrun simctl boot",
         )?;
     }
-    let _ = Command::new("open").args(["-a", "Simulator"]).status();
-    Ok(())
+    Ok(open_simulator_ui(&sim.udid).err())
+}
+
+/// Názvy aplikace, která ukazuje okno simulátoru. Od Xcode 27 je to Device Hub,
+/// do Xcode 26 Simulator.
+pub const SIMULATOR_APP_NAMES: [&str; 2] = ["Device Hub", "Simulator"];
+
+/// Bundle ID staré aplikace Simulator (Xcode 26 a starší).
+const SIMULATOR_BUNDLE_ID: &str = "com.apple.iphonesimulator";
+
+/// Způsob, jak otevřít okno simulátoru, v pořadí, v jakém se zkouší.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiLauncher {
+    /// `open <cesta k .app>`, aplikace nalezená v aktivním Xcode.
+    Path(PathBuf),
+    /// `open -b <bundle id>`.
+    BundleId(&'static str),
+    /// `open -a <název>`.
+    Name(&'static str),
+}
+
+impl UiLauncher {
+    fn open_args(&self, udid: &str) -> Vec<String> {
+        let mut args = match self {
+            UiLauncher::Path(p) => vec![p.display().to_string()],
+            UiLauncher::BundleId(id) => vec!["-b".into(), id.to_string()],
+            UiLauncher::Name(n) => vec!["-a".into(), n.to_string()],
+        };
+        // Stará aplikace Simulator přijímá UDID zařízení, které má ukázat.
+        let is_old_simulator = match self {
+            UiLauncher::Path(p) => p.file_stem().is_some_and(|s| s == "Simulator"),
+            UiLauncher::BundleId(_) => true,
+            UiLauncher::Name(n) => *n == "Simulator",
+        };
+        if is_old_simulator {
+            args.extend(["--args".into(), "-CurrentDeviceUDID".into(), udid.into()]);
+        }
+        args
+    }
+}
+
+/// Seznam pokusů o otevření okna simulátoru. `apps` jsou `.app` balíčky nalezené
+/// v `<developer dir>/Applications` aktivního Xcode (podle `xcode-select -p`).
+pub fn ui_launchers(apps: &[PathBuf]) -> Vec<UiLauncher> {
+    let mut out = Vec::new();
+    for name in SIMULATOR_APP_NAMES {
+        if let Some(p) = apps
+            .iter()
+            .find(|p| p.file_stem().is_some_and(|s| s == name))
+        {
+            out.push(UiLauncher::Path(p.clone()));
+        }
+    }
+    out.push(UiLauncher::BundleId(SIMULATOR_BUNDLE_ID));
+    out.extend(SIMULATOR_APP_NAMES.map(UiLauncher::Name));
+    out
+}
+
+/// `.app` balíčky ve složce `Applications` aktivního Xcode.
+fn developer_apps() -> Vec<PathBuf> {
+    let Ok(dev) = run_ok(Command::new("xcode-select").arg("-p"), "xcode-select") else {
+        return Vec::new();
+    };
+    std::fs::read_dir(Path::new(dev.trim()).join("Applications"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "app"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Otevře okno simulátoru (Device Hub nebo Simulator, podle verze Xcode).
+pub fn open_simulator_ui(udid: &str) -> Result<(), String> {
+    let launchers = ui_launchers(&developer_apps());
+    for l in &launchers {
+        let ok = Command::new("open")
+            .args(l.open_args(udid))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "nepodařilo se otevřít okno simulátoru (zkoušel jsem {}). Simulátor běží, \
+         aplikaci uvidíš po otevření Device Hub (Xcode 27+) nebo Simulator ručně.",
+        SIMULATOR_APP_NAMES.join(" a ")
+    ))
 }
 
 /// Najde postavenou `.app` ve složce s výstupy.
@@ -406,6 +500,32 @@ mod tests {
     ]
   }
 }"#;
+
+    #[test]
+    fn ui_launchers_prefer_app_from_active_xcode() {
+        let dev = PathBuf::from("/Applications/Xcode.app/Contents/Developer/Applications");
+        let apps = [dev.join("Instruments.app"), dev.join("Device Hub.app")];
+        let l = ui_launchers(&apps);
+        assert_eq!(l[0], UiLauncher::Path(dev.join("Device Hub.app")));
+        assert_eq!(l[1], UiLauncher::BundleId("com.apple.iphonesimulator"));
+        assert_eq!(l[2], UiLauncher::Name("Device Hub"));
+        assert_eq!(l[3], UiLauncher::Name("Simulator"));
+        // Device Hub nedostává argumenty staré aplikace Simulator.
+        assert_eq!(l[0].open_args("X").len(), 1);
+    }
+
+    #[test]
+    fn ui_launchers_old_simulator_gets_device() {
+        let dev = PathBuf::from("/Applications/Xcode.app/Contents/Developer/Applications");
+        let l = ui_launchers(&[dev.join("Simulator.app")]);
+        assert_eq!(l[0], UiLauncher::Path(dev.join("Simulator.app")));
+        assert_eq!(
+            l[0].open_args("U")[1..],
+            ["--args", "-CurrentDeviceUDID", "U"].map(String::from)
+        );
+        // Bez Xcode (nic nenalezeno) se pořád zkouší bundle ID a názvy.
+        assert_eq!(ui_launchers(&[]).len(), 3);
+    }
 
     #[test]
     fn parses_and_chooses_simulator() {
