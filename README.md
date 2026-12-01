@@ -2,7 +2,7 @@
 
 **Vitals** (příkaz `vitals`) je CLI nástroj v Rustu pro každodenní práci s Kotlin Multiplatform projekty. Umí i čisté Android a čisté iOS projekty.
 
-- **Kontrola zdraví projektu:** najde, co je v KMP projektu špatně nastavené, zastaralé, rizikové nebo pomalé (build, závislosti, sdílený kód, API pro Swift, integrace do iOS, sdílené UI v Compose Multiplatform, testy). U každého nálezu vysvětlí proč a jak ho opravit. Kód sám nepřesouvá ani nepřepisuje.
+- **Kontrola zdraví projektu:** najde, co je v KMP projektu špatně nastavené, zastaralé, rizikové nebo pomalé (build, závislosti, sdílený kód, API pro Swift, integrace do iOS, sdílené UI v Compose Multiplatform, testy). U každého nálezu vysvětlí proč a jak ho opravit a jednoduché věci v konfiguraci umí opravit sám (`vitals check --fix`). Kotlin a Swift kód nepřesouvá ani nepřepisuje.
 - **Jednodušší `./gradlew`:** krátké příkazy jako `vitals run android`, `vitals run ios` nebo `vitals test`, čitelné chyby buildu s radou a správa daemonů a cache. Gradle nenahrazuje, jen ho obaluje.
 
 Vitals doplňuje [KDoctor](https://github.com/Kotlin/kdoctor): KDoctor kontroluje stroj, Vitals kontroluje projekt.
@@ -35,6 +35,8 @@ vitals -C ../MojeApp check    # jiná složka
 vitals check --json           # výstup pro skripty a budoucí GUI
 vitals check --area deps      # jen vybrané oblasti
 vitals check --fail-on warning  # pro CI: nenulový exit code už při varování
+vitals check --fix            # opraví, co jde opravit automaticky (ukáže změny a zeptá se)
+vitals doctor --fix --dry-run # totéž, jen ukáže změny (doctor = check)
 vitals rules                  # seznam všech pravidel
 
 vitals run                    # pozná typ projektu a spustí jeho aplikaci (debug)
@@ -63,6 +65,8 @@ vitals clean konan | gradle-cache
 ```
 
 Samotné `vitals run` spustí jedinou aplikaci projektu (čistý Android, čistý iOS). V KMP projektu s Androidem i iOS spustí Android, protože jde na každém systému a nepotřebuje simulátor; jinou výchozí platformu nastavíš ve `vitals.toml` (`[run] target = "ios"`) a vždy jde napsat `vitals run ios`. Spouští se debug: u Androidu varianta s build typem `debug` (s product flavors ta s `isDefault = true`, jinak abecedně první, stejně jako Android Studio), u iOS konfigurace z Run akce schématu (obvykle Debug). Před buildem `vitals run` vypíše zvolenou variantu nebo schéma a konfiguraci a pod tím ostatní, každou s příkazem, kterým se spustí. Varianty se čtou z `buildTypes` a `productFlavors` v build skriptu aplikace, schémata z `xcshareddata` i `xcuserdata` a konfigurace z `project.pbxproj`. Build typy a flavors z convention pluginů Vitals nevidí; `--variant` s neznámým názvem se přesto zkusí.
+
+`vitals check --fix` (nebo `vitals doctor --fix`) opraví nálezy, u kterých existuje jedna bezpečná úprava: halda Gradle daemonu, build cache, paralelní build a configuration cache v `gradle.properties`, smazání zastaralých vlastností a `kotlin.native.cacheKind=none`, `jcenter()` → `mavenCentral()`, `android()` → `androidTarget()`, verze Compose compiler pluginu podle Kotlinu, sjednocení stejné knihovny na nejvyšší použitou verzi (stejnou verzi by stejně vybral Gradle), `ENABLE_BITCODE = NO`, `xcuserdata/` v `.gitignore` a `CADisableMinimumFrameDurationOnPhone` v Info.plist. Seznam je i v [docs/RULES.md](docs/RULES.md). Nejdřív vypíše, co a kde změní (jako diff), a zapíše až po potvrzení; `--yes` zapíše bez ptaní, `--dry-run` nic nezapíše. Co vypadá jako úmyslné nastavení (`org.gradle.parallel=false`, `android.enableJetifier=true`), nechá být a řekne proč. Konce řádků (Windows `\r\n`) zůstanou. Po zápisu znovu spustí kontrolu a ukáže nové skóre. S `--json` vypíše změny jako JSON a zapisuje jen s `--yes`.
 
 Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické soubory, pár ms); vypíná se přes `--no-check`. Přepínač `--verbose` ukáže celý výstup Gradle, další argumenty pro Gradle jdou za `--` (`vitals build -- --scan`). Celý log každého běhu je v `.vitals/logs/`, doby buildů v `.vitals/history/`. Složka `.vitals/` má vlastní `.gitignore`.
 

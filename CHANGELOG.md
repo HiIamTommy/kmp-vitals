@@ -5,6 +5,15 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.4.0]
+
+### Přidáno
+
+- `vitals check --fix` opraví nálezy, u kterých je jedna bezpečná úprava: halda Gradle daemonu (BUILD-011), build cache, paralelní build a configuration cache (BUILD-012), `kotlin.native.cacheKind=none` (BUILD-013), zastaralé vlastnosti v gradle.properties (BUILD-017), `jcenter()` (BUILD-019), `android()` → `androidTarget()` (BUILD-008), verze Compose compiler pluginu (BUILD-005), stejná knihovna v různých verzích se sjednotí na nejvyšší (DEPS-007), bitcode (IOS-009), `xcuserdata` v .gitignore (IOS-013) a `CADisableMinimumFrameDurationOnPhone` v Info.plist (UI-001).
+- Před zápisem ukáže změny jako diff a zeptá se. `--yes` zapíše bez ptaní, `--dry-run` jen ukáže. Po zápisu ukáže nové skóre.
+- `vitals doctor` jako jiný název pro `vitals check` (`vitals doctor --fix`).
+- `vitals check` na konci řekne, kolik nálezů opraví `--fix`.
+
 ## [0.3.0]
 
 ### Přidáno

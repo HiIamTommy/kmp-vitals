@@ -467,3 +467,97 @@ fn bare_run_in_ios_project_needs_macos() {
     assert!(err.contains("spouštím iOS"), "{err}");
     assert!(err.contains("potřebuje macOS s Xcode"), "{err}");
 }
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir_all(&target).unwrap();
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// compose-mp s problémy, které `check --fix` umí opravit.
+fn broken_compose_mp() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(&fixture("compose-mp"), dir.path());
+    let p = dir.path();
+    std::fs::write(
+        p.join("gradle.properties"),
+        "org.gradle.jvmargs=-Xmx1g\r\nkotlin.native.cacheKind=none\r\nkotlin.mpp.stability.nowarn=true\r\n",
+    )
+    .unwrap();
+    let catalog = p.join("gradle/libs.versions.toml");
+    let text = std::fs::read_to_string(&catalog).unwrap().replace(
+        "[plugins]",
+        "ktor-old = { module = \"io.ktor:ktor-client-core\", version = \"2.3.0\" }\n\n[plugins]",
+    );
+    std::fs::write(&catalog, text).unwrap();
+    let build = p.join("composeApp/build.gradle.kts");
+    let text = std::fs::read_to_string(&build).unwrap().replace(
+        "iosMain.dependencies {",
+        "iosMain.dependencies {\n            implementation(libs.ktor.old)",
+    );
+    std::fs::write(&build, text).unwrap();
+    dir
+}
+
+#[test]
+fn check_fix_dry_run_writes_nothing() {
+    let dir = broken_compose_mp();
+    let props = dir.path().join("gradle.properties");
+    let before = std::fs::read_to_string(&props).unwrap();
+    let (code, out, _) = vitals(&[
+        "-C",
+        dir.path().to_str().unwrap(),
+        "doctor",
+        "--fix",
+        "--dry-run",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("BUILD-011"), "{out}");
+    assert!(out.contains("- org.gradle.jvmargs=-Xmx1g"), "{out}");
+    assert!(out.contains("+ org.gradle.jvmargs=-Xmx4g"), "{out}");
+    assert!(out.contains("Nic jsem nezapsal"), "{out}");
+    assert_eq!(std::fs::read_to_string(&props).unwrap(), before);
+}
+
+#[test]
+fn check_fix_without_terminal_needs_yes() {
+    let dir = broken_compose_mp();
+    let props = dir.path().join("gradle.properties");
+    let before = std::fs::read_to_string(&props).unwrap();
+    let (code, out, _) = vitals(&["-C", dir.path().to_str().unwrap(), "check", "--fix"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("--yes"), "{out}");
+    assert_eq!(std::fs::read_to_string(&props).unwrap(), before);
+}
+
+#[test]
+fn check_fix_yes_repairs_project() {
+    let dir = broken_compose_mp();
+    let p = dir.path();
+    let (code, out, _) = vitals(&["-C", p.to_str().unwrap(), "check", "--fix", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("→ 100"), "{out}");
+    let props = std::fs::read_to_string(p.join("gradle.properties")).unwrap();
+    // Konce řádků z Windows zůstanou.
+    assert_eq!(
+        props,
+        "org.gradle.jvmargs=-Xmx4g\r\norg.gradle.caching=true\r\norg.gradle.parallel=true\r\norg.gradle.configuration-cache=true\r\n"
+    );
+    let catalog = std::fs::read_to_string(p.join("gradle/libs.versions.toml")).unwrap();
+    assert!(
+        catalog.contains(
+            "ktor-old = { module = \"io.ktor:ktor-client-core\", version.ref = \"ktor\" }"
+        ),
+        "{catalog}"
+    );
+    let (code, out, _) = vitals(&["-C", p.to_str().unwrap(), "check", "--fix", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["changes"].as_array().unwrap().len(), 0);
+}

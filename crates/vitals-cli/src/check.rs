@@ -15,6 +15,13 @@ pub struct CheckArgs<'a> {
     pub areas: Vec<Area>,
     pub fail_on: Severity,
     pub fast: bool,
+    pub fix: Option<FixMode>,
+}
+
+#[derive(Clone, Copy)]
+pub struct FixMode {
+    pub dry_run: bool,
+    pub yes: bool,
 }
 
 /// Vrátí exit code: 0 = v pořádku, 1 = nálezy aspoň `fail_on`.
@@ -26,6 +33,17 @@ pub fn run(args: CheckArgs) -> Result<i32> {
         fast_only: args.fast,
     };
     let report = Report::run(&project, &all_rules(), &config, &opts);
+    if let Some(mode) = args.fix {
+        return crate::fix::run(
+            &project,
+            &config,
+            &opts,
+            &report,
+            mode,
+            args.json,
+            args.fail_on,
+        );
+    }
     if args.json {
         println!("{}", report.to_json());
     } else {
@@ -154,6 +172,19 @@ fn print_report(r: &Report) {
     if r.findings.is_empty() {
         println!();
         println!("{}", style::green("Žádné problémy nenalezeny."));
+    }
+    let fixable = r
+        .findings
+        .iter()
+        .filter(|f| vitals_core::fix::is_fixable(&f.rule))
+        .count();
+    if fixable > 0 {
+        println!();
+        println!(
+            "{} lze opravit automaticky: {}",
+            style::plural(fixable, "nález", "nálezy", "nálezů"),
+            style::bold("vitals check --fix")
+        );
     }
 }
 

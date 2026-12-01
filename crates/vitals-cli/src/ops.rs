@@ -109,7 +109,7 @@ pub fn daemons(path: &Path, stop: bool, all: bool, json: bool) -> Result<i32> {
     Ok(if failed > 0 { 1 } else { 0 })
 }
 
-fn confirm(question: &str) -> bool {
+pub(crate) fn confirm(question: &str) -> bool {
     eprint!("{question} [a/N] ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
