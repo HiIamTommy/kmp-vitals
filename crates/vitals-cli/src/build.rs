@@ -128,7 +128,7 @@ pub enum Job<'a> {
 pub fn run_job(root: &Path, job: Job, label: &str, verbose: bool) -> Result<i32> {
     let is_gradle = matches!(job, Job::Gradle(_));
     let outcome = run_with_progress(root, job, label, verbose)?;
-    print_outcome(root, &outcome, verbose);
+    print_outcome(root, &outcome, verbose, is_gradle, label);
     record_history(root, label, &outcome);
     if is_gradle
         && outcome.success
@@ -213,7 +213,49 @@ pub fn relative(root: &Path, file: &str) -> String {
     }
 }
 
-fn print_outcome(root: &Path, o: &RunOutcome, verbose: bool) {
+/// Konec běhu jiného nástroje než Gradle (xcodebuild). Tasky Gradlu tu nedávají smysl,
+/// u testů se místo nich vypíše počet testů z logu.
+fn print_process_outcome(o: &RunOutcome, secs: f64, label: &str) {
+    let mut extra = String::new();
+    let mut no_tests = false;
+    if label.starts_with("test") {
+        let log = std::fs::read_to_string(&o.log_path).unwrap_or_default();
+        let t = vitals_runner::ios::parse_xcode_tests(&log);
+        if t.total() == 0 {
+            no_tests = o.success;
+        } else {
+            let mut parts = vec![format!("prošlo {}", t.passed)];
+            if t.failed > 0 {
+                parts.push(format!("selhalo {}", t.failed));
+            }
+            if t.skipped > 0 {
+                parts.push(format!("přeskočeno {}", t.skipped));
+            }
+            extra = format!(
+                " ({}: {})",
+                style::plural(t.total(), "test", "testy", "testů"),
+                parts.join(", ")
+            );
+            for f in &t.failures {
+                eprintln!("{} {f}", style::red("✗"));
+            }
+        }
+    }
+    if no_tests {
+        eprintln!(
+            "{} za {secs:.1} s, ale neproběhl žádný test. Má schéma test target v akci Test \
+             (Edit Scheme → Test)? Případně zvol jiné přes `--scheme`.",
+            style::yellow("? xcodebuild skončil")
+        );
+    } else if o.success {
+        eprintln!("{} za {secs:.1} s{extra}", style::green("✓ Hotovo"));
+    } else {
+        eprintln!("{} za {secs:.1} s{extra}", style::red("✗ Selhalo"));
+    }
+    eprintln!("{} {}", style::dim("Celý log:"), o.log_path.display());
+}
+
+fn print_outcome(root: &Path, o: &RunOutcome, verbose: bool, is_gradle: bool, label: &str) {
     let s = &o.summary;
     let secs = o.duration.as_secs_f64();
 
@@ -303,6 +345,10 @@ fn print_outcome(root: &Path, o: &RunOutcome, verbose: bool) {
         eprintln!();
     }
 
+    if !is_gradle {
+        print_process_outcome(o, secs, label);
+        return;
+    }
     let ran = s.tasks_run + s.failed_tasks.len();
     let tasks = format!(
         "spuštěno {}, beze změny {}",

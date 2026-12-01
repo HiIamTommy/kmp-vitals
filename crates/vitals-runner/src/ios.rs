@@ -7,7 +7,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::Deserialize;
 use vitals_core::{Config, Project};
 
@@ -427,6 +429,81 @@ pub fn install_and_launch(sim: &Simulator, app: &Path, bundle_id: &str) -> Resul
     Ok(())
 }
 
+/// Výsledky testů z výstupu `xcodebuild test`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct XcodeTestSummary {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    /// Názvy selhaných testů.
+    pub failures: Vec<String>,
+}
+
+impl XcodeTestSummary {
+    pub fn total(&self) -> usize {
+        self.passed + self.failed + self.skipped
+    }
+}
+
+// XCTest: `Test Case '-[App.Tests testX]' passed (0.001 seconds).`
+// Xcode 15+: `Test case 'Tests.testX()' failed on 'Clone 1 of iPhone 16' (0.002 seconds)`
+static XC_CASE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*Test [Cc]ase '(.+?)' (passed|failed|skipped)\b").unwrap());
+// Swift Testing: `✔ Test example() passed after 0.001 seconds.`
+static ST_CASE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\S+ Test (.+?) (passed|failed|skipped)\b").unwrap());
+// XCTest souhrn sady: `Executed 3 tests, with 1 failure (0 unexpected) in ...`
+static XC_EXECUTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Executed (\d+) tests?, with (\d+) failures?").unwrap());
+
+/// Spočítá testy ve výstupu `xcodebuild test`. Řádky `Test case` mají přednost,
+/// Swift Testing (`✔ Test x() passed`) se počítá, jen když žádné nejsou, a souhrn
+/// `Executed N tests` je poslední záchrana.
+pub fn parse_xcode_tests(log: &str) -> XcodeTestSummary {
+    fn count(log: &str, re: &Regex) -> XcodeTestSummary {
+        let mut s = XcodeTestSummary::default();
+        for c in log.lines().filter_map(|l| re.captures(l)) {
+            let name = c[1].to_string();
+            if name.starts_with("run with ") {
+                continue;
+            }
+            match &c[2] {
+                "passed" => s.passed += 1,
+                "failed" => {
+                    s.failed += 1;
+                    if !s.failures.contains(&name) {
+                        s.failures.push(name);
+                    }
+                }
+                _ => s.skipped += 1,
+            }
+        }
+        s
+    }
+    let s = count(log, &XC_CASE);
+    if s.total() > 0 {
+        return s;
+    }
+    let s = count(log, &ST_CASE);
+    if s.total() > 0 {
+        return s;
+    }
+    // Souhrny sad jsou vnořené, největší je ten za všechny testy.
+    log.lines()
+        .filter_map(|l| XC_EXECUTED.captures(l))
+        .map(|c| {
+            let total: usize = c[1].parse().unwrap_or(0);
+            let failed: usize = c[2].parse().unwrap_or(0);
+            XcodeTestSummary {
+                passed: total.saturating_sub(failed),
+                failed,
+                ..Default::default()
+            }
+        })
+        .max_by_key(|s| s.total())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,6 +602,42 @@ mod tests {
         );
         // Bez Xcode (nic nenalezeno) se pořád zkouší bundle ID a názvy.
         assert_eq!(ui_launchers(&[]).len(), 3);
+    }
+
+    #[test]
+    fn parses_xctest_output() {
+        let log = "Test Suite 'All tests' started at 2026-12-01\n\
+Test Case '-[NotesTests.NotesTests testA]' started.\n\
+Test Case '-[NotesTests.NotesTests testA]' passed (0.001 seconds).\n\
+Test Case '-[NotesTests.NotesTests testB]' failed (0.002 seconds).\n\
+\t Executed 2 tests, with 1 failure (0 unexpected) in 0.003 (0.004) seconds\n\
+** TEST FAILED **\n";
+        let s = parse_xcode_tests(log);
+        assert_eq!((s.passed, s.failed), (1, 1));
+        assert_eq!(s.failures, ["-[NotesTests.NotesTests testB]"]);
+    }
+
+    #[test]
+    fn parses_new_xcode_and_swift_testing_output() {
+        let log = "Test case 'NotesTests.testA()' passed on 'Clone 1 of iPhone 16 Pro - Notes (1)' (0.001 seconds)\n\
+Test case 'NotesTests.testB()' skipped on 'Clone 1 of iPhone 16 Pro - Notes (1)' (0.000 seconds)\n";
+        let s = parse_xcode_tests(log);
+        assert_eq!((s.passed, s.skipped), (1, 1));
+
+        let st = "◇ Test run started.\n✔ Test example() passed after 0.001 seconds.\n\
+✘ Test broken() failed after 0.002 seconds with 1 issue.\n\
+✘ Test run with 2 tests in 1 suite failed after 0.003 seconds with 1 issue.\n";
+        let s = parse_xcode_tests(st);
+        assert_eq!((s.passed, s.failed), (1, 1));
+        assert_eq!(s.failures, ["broken()"]);
+    }
+
+    #[test]
+    fn no_tests_in_output() {
+        let log = "** BUILD SUCCEEDED **\n** TEST SUCCEEDED **\n";
+        assert_eq!(parse_xcode_tests(log).total(), 0);
+        let only_summary = "Executed 1 test, with 0 failures (0 unexpected)\nExecuted 4 tests, with 0 failures (0 unexpected)\n";
+        assert_eq!(parse_xcode_tests(only_summary).passed, 4);
     }
 
     #[test]
