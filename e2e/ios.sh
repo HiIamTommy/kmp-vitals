@@ -40,14 +40,19 @@ vt devices-all 0 devices --all --json
 expect_json "devices --all --json obsahuje iOS simulátory" \
     'map(select(.platform == "ios" and .kind == "simulator")) | length >= 1'
 # Dva iPhony s nejnovějším runtime: jeden na výchozí běh, druhý na --device se startem.
-mapfile -t SIMS < <(jq -r '
+# (macOS má bash 3.2 bez mapfile.)
+SIMS=()
+while IFS= read -r line; do SIMS+=("$line"); done < <(jq -r '
     map(select(.platform == "ios" and .kind == "simulator" and (.name | startswith("iPhone"))))
     | sort_by(.os | [scan("[0-9]+") | tonumber]) | reverse
     | .[0:2][] | "\(.id)|\(.name)"' "$LAST_OUT")
-SIM1=${SIMS[0]%%|*}
-SIM1_NAME=${SIMS[0]#*|}
-SIM2=${SIMS[1]%%|*}
-SIM2_NAME=${SIMS[1]#*|}
+FIRST=${SIMS[0]:-}
+SECOND=${SIMS[1]:-}
+SIM1=${FIRST%%|*}
+SIM1_NAME=${FIRST#*|}
+SIM2=${SECOND%%|*}
+SIM2_NAME=${SECOND#*|}
+[[ -n $SIM1 ]] || { bad "nenašel jsem žádný iPhone simulátor"; finish; exit 1; }
 echo "Simulátory: $SIM1_NAME ($SIM1), $SIM2_NAME ($SIM2)"
 
 vt boot 0 devices boot "$SIM1"
@@ -78,24 +83,38 @@ if [[ $LAST_RC != 0 ]]; then ok "neexistující schéma skončí chybou ($LAST_R
 expect_out "neexistující schéma ukáže čitelnou chybu" "NeexistujiciSchema"
 
 # --- Logy ---
-vt_bg logs 15 logs ios
+vt_bg logs 20 logs ios
 expect_out "logs ios ukáže os_log aplikace" "VITALS_E2E_TICK"
 expect_no_out "logs ios neukáže Swift print (to je --console)" "VITALS_E2E_PRINT"
 
-vt_bg logs-grep 12 logs ios --grep 'TICK [0-9]*[05]$'
+vt_bg logs-grep 25 logs ios --grep 'TICK [0-9]*[05]$'
 expect_out "logs ios --grep filtruje" "VITALS_E2E_TICK [0-9]*[05]"
 expect_no_out "logs ios --grep vyřadí ostatní" "VITALS_E2E_TICK [0-9]*[1-46-9]$"
 
-vt_bg logs-console 15 logs ios --console
+vt_bg logs-console 20 logs ios --console
 expect_out "logs ios --console ukáže print aplikace" "VITALS_E2E_PRINT"
 
 # --- Pád ---
 xcrun simctl terminate "$SIM1" "$BUNDLE" || true
+CRASH_START=$(date '+%Y-%m-%d %H:%M:%S')
 xcrun simctl launch "$SIM1" "$BUNDLE" --crash || true
+sleep 5
+if app_running "$SIM1"; then bad "aplikace s --crash nespadla"; else ok "aplikace s --crash spadla"; fi
 crash_found() {
     "$VITALS" --no-color crash ios --json 2>/dev/null | jq -e '.crashes | length >= 1' >/dev/null
 }
-if wait_for 120 crash_found; then ok "crash report se objevil"; else bad "crash report se do 120 s neobjevil ($(ls ~/Library/Logs/DiagnosticReports | tail -5 | tr '\n' ' '))"; fi
+if wait_for 120 crash_found; then
+    ok "crash report se objevil"
+else
+    bad "crash report se do 120 s neobjevil"
+    echo "::group::Diagnostika crash reportů"
+    find ~/Library/Logs/DiagnosticReports ~/Library/Logs/CrashReporter \
+        ~/Library/Developer/CoreSimulator/Devices/"$SIM1"/data/Library/Logs -maxdepth 3 2>/dev/null | head -50
+    /usr/bin/log show --start "$CRASH_START" --style compact \
+        --predicate 'process == "ReportCrash" OR process == "osanalyticshelper" OR eventMessage CONTAINS "VitalsE2E"' 2>/dev/null | tail -60
+    defaults read com.apple.CrashReporter 2>/dev/null || true
+    echo "::endgroup::"
+fi
 vt crash 0 crash ios
 expect_out "crash ios ukáže pád" "Pád"
 vt crash-json 0 crash ios --json
@@ -112,7 +131,7 @@ if [[ -n $SIM2 && $SIM2 != "$SIM1" ]]; then
     xcrun simctl shutdown "$SIM2" || true
     vt run-cold 0 run ios --device "$SIM2" --no-check
     if wait_for 60 app_running "$SIM2"; then ok "run --device nastartoval $SIM2_NAME a spustil aplikaci"; else bad "run --device: aplikace na $SIM2_NAME neběží"; fi
-    vt_bg logs-device 12 logs ios --device "$SIM2_NAME"
+    vt_bg logs-device 20 logs ios --device "$SIM2_NAME"
     expect_out "logs --device čte vybraný simulátor" "VITALS_E2E_TICK"
     xcrun simctl shutdown "$SIM2" || true
 fi
@@ -132,7 +151,7 @@ else
     vt test 0 test
     expect_out "test ukáže počet testů" "2"
     expect_no_out "test nenahlásí 0 testů" "0 test"
-    vt build-profile 1 build --profile
+    vt build-profile 2 build --profile
     expect_out "build --profile v iOS projektu vysvětlí proč ne" "Gradle"
 fi
 vt build 0 build

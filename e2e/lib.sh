@@ -150,7 +150,8 @@ finish() {
     local total=$((E2E_PASSED + ${#E2E_FAILED[@]}))
     {
         echo "### ${E2E_TITLE:-Vitals e2e}: $E2E_PASSED z $total kontrol prošlo"
-        for f in "${E2E_FAILED[@]}"; do
+        # ${pole[@]} prázdného pole je v bash 3.2 (macOS) se `set -u` chyba.
+        for f in ${E2E_FAILED[@]+"${E2E_FAILED[@]}"}; do
             echo "- ❌ $f"
         done
     } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

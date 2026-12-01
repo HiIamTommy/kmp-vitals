@@ -90,13 +90,13 @@ impl CleanLevel {
     pub fn description(self) -> &'static str {
         match self {
             CleanLevel::Project => "./gradlew clean (výstupy buildu projektu)",
-            CleanLevel::BuildDirs => "build/ všech modulů, .gradle/ a .kotlin/ v projektu",
+            CleanLevel::BuildDirs => "build/ všech modulů, .gradle/, .kotlin/ a .vitals/ios-build v projektu",
             CleanLevel::Konan => "~/.konan: Kotlin/Native toolchain a cache pro iOS",
             CleanLevel::GradleCache => {
                 "~/.gradle/caches: stažené závislosti a cache Gradle (pro všechny projekty)"
             }
             CleanLevel::DerivedData => {
-                "~/Library/Developer/Xcode/DerivedData: výstupy a indexy Xcode (pro všechny projekty)"
+                "~/Library/Developer/Xcode/DerivedData: výstupy a indexy Xcode (pro všechny projekty) a .vitals/ios-build projektu"
             }
             CleanLevel::SpmCache => {
                 "~/Library/Caches/org.swift.swiftpm: stažené Swift balíčky (pro všechny projekty)"
@@ -196,7 +196,7 @@ pub fn spm_cache_home() -> Option<PathBuf> {
 /// Výstupy xcodebuild a Xcode pro iOS aplikace projektu: `.vitals/ios-build` a
 /// `DerivedData/<Název>-<hash>`.
 fn ios_build_dirs(project: &Project) -> Vec<PathBuf> {
-    let mut dirs = vec![project.root.join(".vitals").join("ios-build")];
+    let mut dirs = vec![vitals_ios_build(project)];
     let names: Vec<String> = project.ios_apps.iter().filter_map(|a| a.name()).collect();
     if let Some(dd) = derived_data_home() {
         if let Ok(rd) = fs::read_dir(&dd) {
@@ -217,12 +217,19 @@ fn ios_build_dirs(project: &Project) -> Vec<PathBuf> {
     dirs.into_iter().filter(|d| d.is_dir()).collect()
 }
 
+/// `.vitals/ios-build`: derived data, do kterých staví `vitals run ios` a `vitals test`.
+fn vitals_ios_build(project: &Project) -> PathBuf {
+    project.root.join(".vitals").join("ios-build")
+}
+
 fn project_build_dirs(project: &Project) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = project
         .modules
         .iter()
         .map(|m| project.root.join(&m.dir).join("build"))
         .collect();
+    // KMP s iOS aplikací: výstupy xcodebuild z `vitals run ios`.
+    dirs.push(vitals_ios_build(project));
     dirs.push(project.root.join(".gradle"));
     dirs.push(project.root.join(".kotlin"));
     // buildSrc a build-logic mají vlastní build/ složky.
@@ -245,8 +252,10 @@ pub fn plan(project: &Project, level: CleanLevel) -> CleanTarget {
             .map(|m| project.root.join(&m.dir).join("build"))
             .filter(|d| d.is_dir())
             .collect(),
-        CleanLevel::DerivedData => derived_data_home()
+        // Výstupy `vitals run ios` (vlastní -derivedDataPath) jsou taky DerivedData.
+        CleanLevel::DerivedData => [Some(vitals_ios_build(project)), derived_data_home()]
             .into_iter()
+            .flatten()
             .filter(|d| d.is_dir())
             .collect(),
         CleanLevel::SpmCache => spm_cache_home()
@@ -352,6 +361,24 @@ mod tests {
         assert!(!root.join("shared/build").exists());
         assert!(!root.join(".gradle").exists());
         assert!(root.join("settings.gradle.kts").exists());
+    }
+
+    #[test]
+    fn kmp_ios_build_output_is_cleaned() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("settings.gradle.kts"), "include(\":shared\")\n").unwrap();
+        fs::create_dir_all(root.join(".vitals/ios-build/Build")).unwrap();
+        fs::write(root.join(".vitals/ios-build/Build/x"), vec![0u8; 10]).unwrap();
+        let project = Project::load(root).unwrap();
+        let ios_build = root.join(".vitals/ios-build");
+        assert!(plan(&project, CleanLevel::DerivedData)
+            .paths
+            .contains(&ios_build));
+        let t = plan(&project, CleanLevel::BuildDirs);
+        assert!(t.paths.contains(&ios_build));
+        delete(&t).unwrap();
+        assert!(!ios_build.exists());
     }
 
     #[test]
