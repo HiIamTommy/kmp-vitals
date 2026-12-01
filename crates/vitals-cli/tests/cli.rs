@@ -771,3 +771,106 @@ fn logs_ios_needs_macos() {
     assert_eq!(code, 1);
     assert!(err.contains("macOS"), "{err}");
 }
+
+/// Falešný domovský adresář s cache Gradle, Kotlin/Native a Xcode.
+fn fake_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    for (dir, bytes) in [
+        (".gradle/caches/8.5", 1000usize),
+        (".gradle/caches/8.11.1", 10),
+        (".gradle/caches/modules-2/files-2.1", 500),
+        (".gradle/wrapper/dists/gradle-8.5-bin", 2000),
+        (".gradle/daemon/8.5", 100),
+        (".konan/kotlin-native-prebuilt-linux-x86_64-2.0.0", 3000),
+        (".konan/kotlin-native-prebuilt-linux-x86_64-2.1.0", 3000),
+        (
+            "Library/Developer/Xcode/DerivedData/Gone-abcdefghijklmnopqrstuvwxyz",
+            700,
+        ),
+    ] {
+        std::fs::create_dir_all(h.join(dir)).unwrap();
+        std::fs::write(h.join(dir).join("data"), vec![0u8; bytes]).unwrap();
+    }
+    std::fs::write(
+        h.join("Library/Developer/Xcode/DerivedData/Gone-abcdefghijklmnopqrstuvwxyz/info.plist"),
+        "<plist><dict><key>WorkspacePath</key><string>/neexistuje/Gone.xcodeproj</string></dict></plist>",
+    )
+    .unwrap();
+    home
+}
+
+fn home_env(home: &std::path::Path) -> Vec<(&'static str, String)> {
+    vec![
+        ("HOME", home.display().to_string()),
+        ("USERPROFILE", home.display().to_string()),
+        (
+            "GRADLE_USER_HOME",
+            home.join(".gradle").display().to_string(),
+        ),
+        ("KONAN_DATA_DIR", home.join(".konan").display().to_string()),
+    ]
+}
+
+#[test]
+fn cache_prune_keeps_project_versions() {
+    let home = fake_home();
+    let h = home.path();
+    let env = home_env(h);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let p = fixture("compose-mp");
+    let (code, out, err) = vitals_env(&["cache"], &env);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Kotlin/Native"), "{out}");
+    let (code, out, err) = vitals_env(
+        &[
+            "-C",
+            p.to_str().unwrap(),
+            "cache",
+            "prune",
+            "--days",
+            "0",
+            "--yes",
+        ],
+        &env,
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Uvolněno"), "{out}");
+    // Staré verze pryč, verze projektu (Gradle 8.11.1, Kotlin 2.1.0) a závislosti zůstaly.
+    assert!(!h.join(".gradle/caches/8.5").exists());
+    assert!(!h.join(".gradle/wrapper/dists/gradle-8.5-bin").exists());
+    assert!(!h
+        .join(".konan/kotlin-native-prebuilt-linux-x86_64-2.0.0")
+        .exists());
+    assert!(!h
+        .join("Library/Developer/Xcode/DerivedData/Gone-abcdefghijklmnopqrstuvwxyz")
+        .exists());
+    assert!(h.join(".gradle/caches/8.11.1").exists());
+    assert!(h.join(".gradle/caches/modules-2").exists());
+    assert!(h
+        .join(".konan/kotlin-native-prebuilt-linux-x86_64-2.1.0")
+        .exists());
+}
+
+#[test]
+fn clean_all_removes_everything_for_project() {
+    let home = fake_home();
+    let h = home.path();
+    let env = home_env(h);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(&fixture("compose-mp"), dir.path());
+    std::fs::create_dir_all(dir.path().join("composeApp/build/x")).unwrap();
+    std::fs::write(dir.path().join("composeApp/build/x/a"), vec![0u8; 100]).unwrap();
+    let (code, out, err) = vitals_env(
+        &["-C", dir.path().to_str().unwrap(), "clean", "all", "--yes"],
+        &env,
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Uvolněno"), "{out}");
+    assert!(!dir.path().join("composeApp/build").exists());
+    assert!(!h.join(".gradle/caches").exists());
+    assert!(!h.join(".konan").exists());
+    assert!(!h.join("Library/Developer/Xcode/DerivedData").exists());
+    assert!(dir.path().join("settings.gradle.kts").exists());
+}

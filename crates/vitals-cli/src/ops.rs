@@ -190,11 +190,22 @@ pub fn clean(
         style::bold(level.name()),
         human_size(target.bytes)
     );
-    for p in &target.paths {
-        println!("  {}", p.display());
+    for (p, size) in target.paths.iter().zip(&target.sizes) {
+        println!("  {:>8}  {}", human_size(*size), p.display());
     }
     println!("{} {}", style::dim("Cena:"), level.cost());
-    if matches!(level, CleanLevel::GradleCache | CleanLevel::Konan) {
+    let holds_files = matches!(
+        level,
+        CleanLevel::GradleCache | CleanLevel::Konan | CleanLevel::All
+    );
+    if level == CleanLevel::All && project.is_gradle() {
+        println!(
+            "{}",
+            style::dim(
+                "Před mazáním zastavím běžící Gradle a Kotlin daemony (drží soubory v cache)."
+            )
+        );
+    } else if holds_files {
         let running = daemons::list_daemons().unwrap_or_default();
         if !running.is_empty() {
             println!(
@@ -211,6 +222,15 @@ pub fn clean(
         if !confirm("Smazat?") {
             println!("Nic jsem nesmazal.");
             return Ok(0);
+        }
+    }
+    if level == CleanLevel::All && project.is_gradle() {
+        let running = daemons::list_daemons().unwrap_or_default();
+        if !running.is_empty() {
+            let _ = daemons::gradle_stop(&project.root);
+            for d in daemons::list_daemons().unwrap_or_default() {
+                let _ = daemons::kill(d.pid);
+            }
         }
     }
     clean::delete(&target).map_err(anyhow::Error::msg)?;

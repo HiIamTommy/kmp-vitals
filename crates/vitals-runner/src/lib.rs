@@ -5,6 +5,7 @@
 //! chybám (`known`).
 
 pub mod android;
+pub mod cache;
 pub mod clean;
 pub mod daemons;
 pub mod deps;

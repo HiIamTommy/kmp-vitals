@@ -1,4 +1,5 @@
 mod build;
+mod cache;
 mod check;
 mod deps;
 mod fix;
@@ -236,7 +237,7 @@ enum Command {
     },
     /// Úklid buildu a cache. Bez úrovně jen ukáže, kolik která uvolní.
     Clean {
-        /// project, build-dirs, konan nebo gradle-cache.
+        /// project, build-dirs, konan, gradle-cache, derived-data, spm-cache nebo all (všechno).
         #[arg(value_parser = parse_clean_level)]
         level: Option<vitals_runner::clean::CleanLevel>,
         /// Smazat bez potvrzení.
@@ -246,6 +247,16 @@ enum Command {
         json: bool,
         #[arg(long, short)]
         verbose: bool,
+    },
+    /// Přehled cache Gradle, Kotlin/Native, Androidu a Xcode na stroji a kolik zabírají.
+    ///
+    /// `vitals cache prune` smaže jen staré verze Gradle a Kotlin/Native, DerivedData
+    /// projektů, které už neexistují nebo se dlouho neotevřely, a staré iOS DeviceSupport.
+    Cache {
+        #[command(subcommand)]
+        action: Option<CacheAction>,
+        #[arg(long)]
+        json: bool,
     },
     /// Pošle libovolné argumenty přímo do ./gradlew (s čitelným výstupem a logem).
     Gradle {
@@ -265,6 +276,24 @@ enum DaemonsAction {
         /// Ukončí i daemony jiných verzí Gradle a Kotlin daemony.
         #[arg(long)]
         all: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CacheAction {
+    /// Smaže staré a nepoužívané verze (verze aktuálního projektu nechá).
+    Prune {
+        /// Za kolik dní bez použití je verze stará.
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+        /// Smazat bez potvrzení.
+        #[arg(long, short)]
+        yes: bool,
+        /// Jen ukázat, co by se smazalo.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -528,6 +557,15 @@ fn main() -> ExitCode {
                 &exec.into_options(),
             )
         }),
+        Command::Cache { action, json } => match action {
+            None => cache::overview(json),
+            Some(CacheAction::Prune {
+                days,
+                yes,
+                dry_run,
+                json: j,
+            }) => cache::prune(&cli.project, days, yes, dry_run, json || j),
+        },
         Command::Gradle { args, verbose } => vitals_core::Project::find_root(&cli.project)
             .ok_or_else(|| {
                 anyhow::anyhow!(
