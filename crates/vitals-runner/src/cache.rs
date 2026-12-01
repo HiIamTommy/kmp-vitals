@@ -320,7 +320,7 @@ pub fn plan_prune(project: Option<&Project>, days: u64) -> PrunePlan {
             }
         }
     }
-    plan.items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    plan.items.sort_by_key(|i| std::cmp::Reverse(i.bytes));
     plan
 }
 

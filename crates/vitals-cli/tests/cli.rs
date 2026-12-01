@@ -106,7 +106,7 @@ fn ios_only_project_has_no_android() {
         .iter()
         .map(|t| t["level"].as_str().unwrap())
         .collect();
-    assert_eq!(levels, ["project", "derived-data", "spm-cache"]);
+    assert_eq!(levels, ["project", "derived-data", "spm-cache", "all"]);
 }
 
 /// Bez macOS iOS příkazy jen vypíšou informační hlášku a skončí s kódem 1.
@@ -244,7 +244,8 @@ fn clean_lists_levels_without_deleting() {
             "konan",
             "gradle-cache",
             "derived-data",
-            "spm-cache"
+            "spm-cache",
+            "all"
         ]
     );
 }

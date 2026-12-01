@@ -378,15 +378,21 @@ mod tests {
                 "konan",
                 "gradle-cache",
                 "derived-data",
-                "spm-cache"
+                "spm-cache",
+                "all"
             ]
         );
         assert_eq!(
             names(&fixture("android-only")),
-            ["project", "build-dirs", "gradle-cache"]
+            ["project", "build-dirs", "gradle-cache", "all"]
         );
         let ios = fixture("ios-only");
-        assert_eq!(names(&ios), ["project", "derived-data", "spm-cache"]);
+        assert_eq!(names(&ios), ["project", "derived-data", "spm-cache", "all"]);
+        let parts: Vec<&str> = CleanLevel::parts_of_all(&fixture("android-only"))
+            .iter()
+            .map(|l| l.name())
+            .collect();
+        assert_eq!(parts, ["build-dirs", "gradle-cache"]);
         assert!(!CleanLevel::Project.uses_gradle(&ios));
         assert!(CleanLevel::Project
             .description_for(&ios)
