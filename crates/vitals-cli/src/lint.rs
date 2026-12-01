@@ -9,8 +9,8 @@ use anyhow::Result;
 use serde::Serialize;
 use vitals_core::Project;
 use vitals_runner::lint::{
-    collect_reports, find_swiftlint, plan_lint, swiftlint_issue, LintIssue, LintScope, LintTool,
-    ReportFile,
+    collect_reports, find_swiftlint, is_not_our_code, plan_lint, swiftlint_default_config,
+    swiftlint_issue, vendor_dirs, LintIssue, LintScope, LintTool, ReportFile,
 };
 use vitals_runner::{DiagnosticSeverity, RunOutcome};
 
@@ -179,16 +179,35 @@ pub fn run(args: LintArgs) -> Result<i32> {
             let mut errors = 0;
             let mut warnings = 0;
             let mut failed = false;
-            for dir in &sl.dirs {
+            for (i, dir) in sl.dirs.iter().enumerate() {
+                // Bez vlastního .swiftlint.yml by SwiftLint lintoval i Pods a další
+                // cizí kód. Dostane konfiguraci, která tyhle složky vynechá.
+                let mut config_args: Vec<String> = Vec::new();
+                if !dir.join(".swiftlint.yml").is_file() {
+                    let cfg = project
+                        .root
+                        .join(".vitals")
+                        .join(format!("swiftlint-{i}.yml"));
+                    let yml = swiftlint_default_config(&vendor_dirs(dir));
+                    if std::fs::create_dir_all(project.root.join(".vitals")).is_ok()
+                        && std::fs::write(&cfg, yml).is_ok()
+                    {
+                        config_args = vec!["--config".into(), cfg.display().to_string()];
+                    }
+                }
                 if args.fix {
                     let _ = std::process::Command::new(&sl.binary)
                         .args(["lint", "--fix", "--quiet"])
+                        .args(&config_args)
                         .current_dir(dir)
                         .output();
                 }
-                let sl_args = ["lint", "--reporter", "xcode", "--quiet"];
+                let mut sl_args: Vec<String> = ["lint", "--reporter", "xcode", "--quiet"]
+                    .map(String::from)
+                    .to_vec();
+                sl_args.extend(config_args);
                 let mut cmd = std::process::Command::new(&sl.binary);
-                cmd.args(sl_args).current_dir(dir);
+                cmd.args(&sl_args).current_dir(dir);
                 let o = build::run_with_progress(
                     &project.root,
                     Job::Process {
@@ -198,8 +217,15 @@ pub fn run(args: LintArgs) -> Result<i32> {
                     "lint-ios",
                     args.verbose,
                 )?;
-                let found: Vec<LintIssue> =
-                    o.summary.diagnostics.iter().map(swiftlint_issue).collect();
+                // Nálezy v cizím a vygenerovaném kódu se zahazují (i u vlastní konfigurace,
+                // která je nevynechává).
+                let found: Vec<LintIssue> = o
+                    .summary
+                    .diagnostics
+                    .iter()
+                    .filter(|d| !d.file.as_deref().is_some_and(is_not_our_code))
+                    .map(swiftlint_issue)
+                    .collect();
                 errors += count(&found, LintTool::SwiftLint, DiagnosticSeverity::Error);
                 warnings += count(&found, LintTool::SwiftLint, DiagnosticSeverity::Warning);
                 // SwiftLint vrací 2, když našel chyby (serious violations).
