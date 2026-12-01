@@ -7,6 +7,7 @@ mod fix;
 mod lint;
 mod logs;
 mod ops;
+mod profile;
 mod run;
 mod style;
 
@@ -132,6 +133,12 @@ enum Command {
         /// iOS: Xcode schéma. Výchozí je název Xcode projektu.
         #[arg(long)]
         scheme: Option<String>,
+        /// Změřit tasky: nejpomalejší tasky, čas podle druhu práce a rady, jak build zrychlit.
+        #[arg(long)]
+        profile: bool,
+        /// S --profile: kolik nejpomalejších tasků ukázat.
+        #[arg(long, default_value_t = 10, requires = "profile")]
+        top: usize,
         #[command(flatten)]
         exec: ExecArgs,
     },
@@ -562,8 +569,23 @@ fn main() -> ExitCode {
         Command::Build {
             release,
             scheme,
+            profile,
+            top,
             exec,
         } => build::load(&cli.project).and_then(|(p, c)| {
+            if profile && !p.is_gradle() {
+                anyhow::bail!("--profile měří Gradle tasky, čistý iOS projekt Gradle nemá. V Xcode použij Product → Perform Action → Build with Timing Summary.");
+            }
+            if profile {
+                build::install_ctrlc();
+                return crate::profile::run(
+                    &p,
+                    &c,
+                    vitals_runner::plan_build(release),
+                    &exec.into_options(),
+                    top,
+                );
+            }
             if !p.is_gradle() {
                 return ops::xcode(
                     &cli.project,

@@ -5,6 +5,12 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.9.0]
+
+### Přidáno
+
+- `vitals build --profile`: build s měřením, kolik trvala konfigurace a každý task. Ukáže nejpomalejší tasky (`--top N`), čas podle druhu práce (Kotlin, Kotlin/Native, Android resources, dex, testy…), kolik tasků šlo z cache, a tipy (zapnout build cache, configuration cache, paralelní build, víc paměti pro Gradle). Porovná s minulým profilem stejného buildu, profily ukládá do `.vitals/profile/`. Funguje i se zapnutou configuration cache.
+
 ## [0.8.0]
 
 ### Přidáno
