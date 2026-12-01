@@ -125,6 +125,13 @@ if $kmp; then
     expect_json "crash --json najde Kotlin rámec (kfun:)" '.crashes[0].frames | map(select(.symbol | contains("kfun:"))) | length >= 1'
 fi
 ls -la ~/Library/Logs/DiagnosticReports | tail -5 || true
+# Co report obsahuje o důvodu pádu (fatalError zpráva, termination).
+IPS=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1)
+if [[ -n $IPS ]]; then
+    echo "::group::Obsah $IPS (asi, exception, termination)"
+    tail -n +2 "$IPS" | jq '{asi, exception, termination, crashReporterKey: null}' || true
+    echo "::endgroup::"
+fi
 
 # --- Vypnutý simulátor: --device ho nastartuje ---
 if [[ -n $SIM2 && $SIM2 != "$SIM1" ]]; then
