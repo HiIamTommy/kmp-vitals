@@ -209,6 +209,36 @@ pub fn rules() -> Vec<Box<dyn Rule>> {
             ),
             check: deprecated_properties,
         },
+        FnRule {
+            meta: meta(
+                "BUILD-018",
+                Severity::Info,
+                "Starý způsob aplikace pluginů (buildscript, apply plugin)",
+                "Bloky buildscript { classpath } a apply plugin: obcházejí plugins { } a version catalog, zpomalují konfiguraci a nefungují s nimi typově bezpečné accessory.",
+                Some("https://docs.gradle.org/current/userguide/plugins.html#sec:old_plugin_application"),
+            ),
+            check: legacy_plugin_application,
+        },
+        FnRule {
+            meta: meta(
+                "BUILD-019",
+                Severity::Warning,
+                "Repozitář JCenter",
+                "JCenter je od roku 2021 jen pro čtení a postupně se vypíná. Build, který z něj něco stahuje, může kdykoli přestat fungovat.",
+                Some("https://blog.gradle.org/jcenter-shutdown"),
+            ),
+            check: jcenter,
+        },
+        FnRule {
+            meta: meta(
+                "BUILD-020",
+                Severity::Warning,
+                "Zastaralá verze Gradle",
+                "Starý Gradle nepodporuje současný Kotlin Gradle plugin, configuration cache ani nové JDK.",
+                Some("https://docs.gradle.org/current/userguide/compatibility.html"),
+            ),
+            check: old_gradle,
+        },
     ];
     list.into_iter()
         .map(|r| Box::new(r) as Box<dyn Rule>)
@@ -834,6 +864,118 @@ fn deprecated_properties(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
         }
     }
     out
+}
+
+static APPLY_PLUGIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^\s*apply\s*(?:\(\s*)?plugin\s*[:=]\s*["']([^"']+)["']"#).unwrap()
+});
+static CLASSPATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\bclasspath\s*\(?\s*["'(]"#).unwrap());
+
+fn legacy_plugin_application(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for m in &p.modules {
+        let (Some(s), Some(b)) = (&m.script, &m.build_file) else {
+            continue;
+        };
+        let classpath = CLASSPATH
+            .find_iter(&s.code)
+            .find(|mm| s.is_inside(mm.start(), "buildscript"))
+            .map(|mm| s.line_at(mm.start()));
+        let applied: Vec<(String, u32)> = APPLY_PLUGIN
+            .captures_iter(&s.code)
+            .map(|c| (c[1].to_string(), s.line_at(c.get(0).unwrap().start())))
+            .collect();
+        if let Some(line) = classpath {
+            out.push(
+                meta.finding(format!(
+                    "{} načítá pluginy přes buildscript {{ classpath }}.",
+                    m.display_name()
+                ))
+                .fix("Pluginy deklaruj v kořenovém `plugins { alias(libs.plugins.x) apply false }` a v modulech `plugins { alias(libs.plugins.x) }`, blok buildscript smaž.")
+                .at(b.clone(), Some(line)),
+            );
+        }
+        if let Some((_, line)) = applied.first() {
+            let names: Vec<&str> = applied.iter().map(|(n, _)| n.as_str()).collect();
+            out.push(
+                meta.finding(format!(
+                    "{} aplikuje pluginy přes apply plugin ({}).",
+                    m.display_name(),
+                    names.join(", ")
+                ))
+                .fix("Přesuň je do bloku `plugins { }` na začátku build skriptu.")
+                .at(b.clone(), Some(*line)),
+            );
+        }
+    }
+    out
+}
+
+static JCENTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bjcenter\s*\(\s*\)").unwrap());
+
+fn jcenter(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let fix = "Smaž `jcenter()`, místo něj stačí `mavenCentral()` (a `google()` pro Android). Knihovny, které byly jen na JCenter, nahraď.";
+    if let Some(settings) = &p.settings {
+        if let Some(text) = p.read_to_string(&settings.path) {
+            let code = crate::gradle::buildscript::strip_comments(&text);
+            if let Some(m) = JCENTER.find(&code) {
+                let line = code[..m.start()].matches('\n').count() as u32 + 1;
+                out.push(
+                    meta.finding("settings používá repozitář jcenter().")
+                        .fix(fix)
+                        .at(settings.path.clone(), Some(line)),
+                );
+            }
+        }
+    }
+    for m in &p.modules {
+        let (Some(s), Some(b)) = (&m.script, &m.build_file) else {
+            continue;
+        };
+        if let Some(line) = s.find_lines(&JCENTER).first() {
+            out.push(
+                meta.finding(format!("{} používá repozitář jcenter().", m.display_name()))
+                    .fix(fix)
+                    .at(b.clone(), Some(*line)),
+            );
+        }
+    }
+    out
+}
+
+/// Nejstarší Gradle, který Vitals nehlásí.
+const MIN_GRADLE: &str = "8.0";
+
+fn old_gradle(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
+    let Some(g) = p.gradle_version() else {
+        return Vec::new();
+    };
+    let loc = wrapper_location(p);
+    let at = |f: Finding| match &loc {
+        Some((file, line)) => f.at(file.clone(), *line),
+        None => f,
+    };
+    // Kotlin Gradle plugin 2.x vyžaduje Gradle 7.6.3.
+    if let Some(k) = p.kotlin_version().filter(|k| k.at_least("2.0.0")) {
+        if !g.at_least("7.6.3") {
+            return vec![at(meta
+                .finding(format!(
+                    "Kotlin {k} vyžaduje Gradle 7.6.3 nebo novější, wrapper má {g}."
+                ))
+                .severity(Severity::Error)
+                .fix(
+                    "Spusť `./gradlew wrapper --gradle-version 8.14` (nebo novější).",
+                ))];
+        }
+    }
+    if g.at_least(MIN_GRADLE) {
+        return Vec::new();
+    }
+    vec![at(meta
+        .finding(format!("Projekt používá Gradle {g}, aktuální řada je 8.x a 9.x."))
+        .fix("Spusť `./gradlew wrapper --gradle-version 8.14` (nebo novější) a ověř, že build projde."))]
 }
 
 #[cfg(test)]

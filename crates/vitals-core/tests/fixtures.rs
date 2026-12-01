@@ -69,6 +69,11 @@ fn no_ui_findings() {
         "DEPS-002",  // java.time v commonMain
         "DEPS-003",  // junit v commonTest
         "DEPS-004",  // room 2.6.1 v commonMain
+        "IOS-008",   // iosApp bez sdíleného schématu
+        "IOS-015",   // framework není deklarovaný ani napojený na Xcode
+        "AND-001",   // androidApp bez targetSdk
+        "AND-005",   // release bez R8
+        "TEST-002",  // commonTest bez kotlin("test")
     ]
     .into();
     assert_eq!(rule_ids(&r), expected, "{}", r.to_json());
@@ -92,7 +97,7 @@ fn no_ui_findings() {
         java_time.location.as_ref().unwrap().to_string(),
         "shared/src/commonMain/kotlin/com/example/Greeting.kt:3"
     );
-    assert!(r.score < 50);
+    assert!(r.score < 60);
 }
 
 #[test]
@@ -138,9 +143,9 @@ fn android_only_is_healthy_and_skips_kmp_rules() {
     let r = report("android-only");
     assert!(r.findings.is_empty(), "{}", r.to_json());
     assert_eq!(r.score, 100);
-    // Oblast deps má jen KMP pravidla, v čistém Androidu se nehodnotí.
+    // KMP pravidla (sdílený kód, ui, ios) se v čistém Androidu nespouští.
     let areas: Vec<_> = r.areas.iter().map(|a| a.area.as_str()).collect();
-    assert_eq!(areas, ["build"]);
+    assert_eq!(areas, ["build", "deps", "android", "tests"]);
     let v: serde_json::Value = serde_json::from_str(&r.to_json()).unwrap();
     assert_eq!(v["project"]["kind"], "android");
 }
@@ -223,7 +228,7 @@ fn ios_only_is_healthy_and_runs_only_ios_rules() {
     let r = report("ios-only");
     assert!(r.findings.is_empty(), "{}", r.to_json());
     let areas: Vec<_> = r.areas.iter().map(|a| a.area.as_str()).collect();
-    assert_eq!(areas, ["ios"]);
+    assert_eq!(areas, ["ios", "tests"]);
     let v: serde_json::Value = serde_json::from_str(&r.to_json()).unwrap();
     assert_eq!(v["project"]["kind"], "ios");
     assert_eq!(v["project"]["ios_deployment_target"], "16.0");
@@ -329,4 +334,232 @@ fn empty_folder_is_not_a_project() {
         err.contains("settings.gradle") && err.contains(".xcodeproj"),
         "{err}"
     );
+}
+
+fn run(root: &std::path::Path) -> Report {
+    let project = Project::load(root).unwrap();
+    Report::run(
+        &project,
+        &all_rules(),
+        &Config::default(),
+        &RunOptions::default(),
+    )
+}
+
+/// Upraví textový soubor (CRLF → LF, pak náhrady). Náhrada, která nic nenajde, je chyba testu.
+fn edit(path: &std::path::Path, replacements: &[(&str, &str)]) {
+    let mut text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    for (from, to) in replacements {
+        assert!(
+            text.contains(from),
+            "{} neobsahuje {from:?}",
+            path.display()
+        );
+        text = text.replacen(from, to, 1);
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn android_reports_problems() {
+    let dir = copy_fixture("android-only");
+    let root = dir.path();
+    edit(
+        &root.join("app/build.gradle.kts"),
+        &[
+            ("    alias(libs.plugins.composeCompiler)\n", "    alias(libs.plugins.composeCompiler)\n    id(\"kotlin-kapt\")\n"),
+            ("compileSdk = 35", "compileSdk = 29"),
+            ("minSdk = 24", "minSdk = 19"),
+            ("targetSdk = 35", "targetSdk = 30"),
+            ("isMinifyEnabled = true", "isMinifyEnabled = false"),
+            (
+                "    buildFeatures {",
+                "    signingConfigs {\n        create(\"release\") {\n            storePassword = \"hunter2\"\n            keyPassword = \"${System.getenv(\"KEY_PASSWORD\")}\"\n        }\n    }\n    buildFeatures {",
+            ),
+            (
+                "    testImplementation(libs.junit)",
+                "    testImplementation(libs.junit)\n    kapt(\"com.google.dagger:hilt-compiler:2.52\")\n    implementation(\"com.example:dynamic:1.+\")\n    implementation(\"com.example:nightly:2.0.0-SNAPSHOT\")",
+            ),
+        ],
+    );
+    edit(
+        &root.join("app/src/main/AndroidManifest.xml"),
+        &[
+            (
+                "android:label=",
+                "android:usesCleartextTraffic=\"true\"\n        android:label=",
+            ),
+            ("            android:exported=\"true\">", "            >"),
+        ],
+    );
+    edit(
+        &root.join("core/build.gradle.kts"),
+        &[
+            ("    namespace = \"com.example.core\"\n", ""),
+            (
+                "    testImplementation(libs.junit)",
+                "    testImplementation(\"junit:junit:4.12\")",
+            ),
+        ],
+    );
+    std::fs::write(
+        root.join("core/src/main/AndroidManifest.xml"),
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n    package=\"com.example.core\" />\n",
+    )
+    .unwrap();
+    edit(
+        &root.join("settings.gradle.kts"),
+        &[(
+            "        gradlePluginPortal()",
+            "        gradlePluginPortal()\n        jcenter()",
+        )],
+    );
+    edit(
+        &root.join("build.gradle.kts"),
+        &[("plugins {", "buildscript {\n    dependencies {\n        classpath(\"com.google.gms:google-services:4.4.2\")\n    }\n}\n\nplugins {")],
+    );
+    edit(
+        &root.join("gradle.properties"),
+        &[(
+            "android.useAndroidX=true",
+            "android.useAndroidX=true\nandroid.nonTransitiveRClass=false",
+        )],
+    );
+
+    let r = run(root);
+    let expected: BTreeSet<&str> = [
+        "AND-001",   // targetSdk 30
+        "AND-002",   // compileSdk 29 < targetSdk 30
+        "AND-003",   // minSdk 19
+        "AND-004",   // kapt
+        "AND-005",   // isMinifyEnabled = false
+        "AND-006",   // core: package jen v manifestu
+        "AND-007",   // nonTransitiveRClass=false
+        "AND-008",   // usesCleartextTraffic
+        "AND-009",   // activity s intent-filter bez exported
+        "AND-010",   // storePassword natvrdo
+        "BUILD-014", // verze natvrdo v build skriptu
+        "BUILD-018", // buildscript classpath
+        "BUILD-019", // jcenter()
+        "DEPS-005",  // 1.+
+        "DEPS-006",  // SNAPSHOT
+        "DEPS-007",  // junit 4.12 vs 4.13.2
+    ]
+    .into();
+    assert_eq!(rule_ids(&r), expected, "{}", r.to_json());
+    // Heslo ze šablony `${...}` se nehlásí, jen to natvrdo.
+    assert_eq!(r.findings.iter().filter(|f| f.rule == "AND-010").count(), 1);
+    let exported = r.findings.iter().find(|f| f.rule == "AND-009").unwrap();
+    assert!(
+        exported.message.contains(".MainActivity"),
+        "{}",
+        exported.message
+    );
+}
+
+#[test]
+fn compose_mp_reports_problems() {
+    let dir = copy_fixture("compose-mp");
+    let root = dir.path();
+    std::fs::write(
+        root.join("iosApp/iosApp/Info.plist"),
+        "<plist version=\"1.0\"><dict></dict></plist>\n",
+    )
+    .unwrap();
+    edit(
+        &root.join("iosApp/iosApp.xcodeproj/project.pbxproj"),
+        &[(":composeApp:embedAndSign", ":shared:embedAndSign")],
+    );
+    edit(
+        &root.join("composeApp/build.gradle.kts"),
+        &[(
+            "            implementation(compose.components.resources)\n",
+            "",
+        )],
+    );
+    std::fs::write(
+        root.join("composeApp/src/commonMain/kotlin/com/example/Title.kt"),
+        "package com.example\n\nimport androidx.compose.ui.platform.LocalContext\n\nval title = R.string.app_name\n",
+    )
+    .unwrap();
+    let cs = root.join("composeApp/src/commonMain/composeResources/values-cs");
+    std::fs::create_dir_all(&cs).unwrap();
+    std::fs::write(cs.join("strings.xml"), "<resources>\n</resources>\n").unwrap();
+    // Tmavý motiv není jazyk, překlady se v něm nehledají.
+    let dark = root.join("composeApp/src/commonMain/composeResources/values-dark");
+    std::fs::create_dir_all(&dark).unwrap();
+    std::fs::write(dark.join("strings.xml"), "<resources>\n</resources>\n").unwrap();
+
+    let r = run(root);
+    let expected: BTreeSet<&str> = ["UI-001", "UI-002", "UI-003", "UI-004", "IOS-016"].into();
+    assert_eq!(rule_ids(&r), expected, "{}", r.to_json());
+    assert_eq!(r.findings.iter().filter(|f| f.rule == "UI-002").count(), 2);
+    let tr: Vec<_> = r.findings.iter().filter(|f| f.rule == "UI-003").collect();
+    assert_eq!(tr.len(), 1);
+    assert!(tr[0].message.contains("`cs`") && tr[0].message.contains("app_name"));
+}
+
+#[test]
+fn ios_only_reports_project_hygiene() {
+    let dir = copy_fixture("ios-only");
+    let root = dir.path();
+    edit(
+        &root.join("Notes.xcodeproj/project.pbxproj"),
+        &[
+            ("\t\t\t\tSWIFT_VERSION = 5.0;\n", "\t\t\t\tSWIFT_VERSION = 5.0;\n\t\t\t\tENABLE_BITCODE = YES;\n\t\t\t\t\"EXCLUDED_ARCHS[sdk=iphonesimulator*]\" = arm64;\n\t\t\t\tVALID_ARCHS = \"arm64 x86_64\";\n"),
+            ("\t\t\tproductType = \"com.apple.product-type.bundle.unit-test\";", "\t\t\tproductType = \"com.apple.product-type.framework\";"),
+        ],
+    );
+    std::fs::remove_dir_all(root.join("Notes.xcodeproj/xcshareddata")).unwrap();
+    std::fs::write(
+        root.join("Notes/Info.plist"),
+        "<plist><dict><key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict></dict></plist>\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Podfile"), "target 'Notes' do\nend\n").unwrap();
+    std::fs::write(root.join("Podfile.lock"), "").unwrap();
+    std::fs::create_dir_all(root.join("Notes.xcworkspace")).unwrap();
+    std::fs::write(root.join("Cartfile"), "github \"a/b\"\n").unwrap();
+    std::fs::write(root.join(".gitignore"), ".build/\n").unwrap();
+
+    let r = run(root);
+    let expected: BTreeSet<&str> = [
+        "IOS-008",  // bez sdíleného schématu
+        "IOS-009",  // bitcode
+        "IOS-010",  // EXCLUDED_ARCHS a VALID_ARCHS
+        "IOS-011",  // NSAllowsArbitraryLoads
+        "IOS-012",  // Podfile bez platform
+        "IOS-013",  // .gitignore bez xcuserdata
+        "IOS-014",  // Carthage
+        "TEST-004", // bez testovacího targetu
+    ]
+    .into();
+    assert_eq!(rule_ids(&r), expected, "{}", r.to_json());
+    assert_eq!(r.findings.iter().filter(|f| f.rule == "IOS-010").count(), 2);
+}
+
+#[test]
+fn kmp_ios_app_without_framework_integration() {
+    let dir = copy_fixture("compose-mp");
+    let root = dir.path();
+    edit(
+        &root.join("iosApp/iosApp.xcodeproj/project.pbxproj"),
+        &[(
+            "\t\t\t\tBB0000000000000000000060 /* Compile Kotlin Framework */,\n",
+            "",
+        )],
+    );
+    // Bez build fáze se skriptem parser nic nenajde, odstraní se i samotná fáze.
+    let pbx = root.join("iosApp/iosApp.xcodeproj/project.pbxproj");
+    let text = std::fs::read_to_string(&pbx).unwrap().replace("\r\n", "\n");
+    let start = text
+        .find("/* Begin PBXShellScriptBuildPhase section */")
+        .unwrap();
+    let end = text
+        .find("/* End PBXShellScriptBuildPhase section */")
+        .unwrap();
+    std::fs::write(&pbx, format!("{}{}", &text[..start], &text[end..])).unwrap();
+
+    let r = run(root);
+    assert_eq!(rule_ids(&r), ["IOS-015"].into(), "{}", r.to_json());
 }

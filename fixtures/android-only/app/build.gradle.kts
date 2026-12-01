@@ -12,6 +12,12 @@ android {
         minSdk = 24
         targetSdk = 35
     }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
     buildFeatures {
         compose = true
     }

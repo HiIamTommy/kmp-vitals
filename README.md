@@ -9,7 +9,7 @@ Vitals doplňuje [KDoctor](https://github.com/Kotlin/kdoctor): KDoctor kontroluj
 
 ## Stav
 
-Hotové jsou první tři kroky MVP z [docs/PLAN.md](docs/PLAN.md): kontrola oblastí `build`, `deps` a `ios` (28 pravidel), jednodušší spouštění Gradle a xcodebuild (`run android`, `run ios`, `test`, `build`, `gradle`), `lint` a údržba (`daemons`, `clean`). Vitals umí KMP, čisté Android i čisté iOS projekty. Na řadě je oblast `code` a `ui` (tree-sitter).
+Hotové jsou první tři kroky MVP z [docs/PLAN.md](docs/PLAN.md): kontrola oblastí `build`, `deps`, `android`, `ios`, `ui` a `tests` (62 pravidel, seznam v [docs/RULES.md](docs/RULES.md)), jednodušší spouštění Gradle a xcodebuild (`run android`, `run ios`, `test`, `build`, `gradle`), `lint` a údržba (`daemons`, `clean`). Vitals umí KMP, čisté Android i čisté iOS projekty. Na řadě je oblast `code` (tree-sitter) a `swift-api`.
 
 ## Instalace
 
@@ -64,14 +64,14 @@ Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické
 
 ## Čisté Android projekty
 
-Vitals pozná, jestli jde o KMP, nebo čistý Android projekt (`Typ projektu` v reportu, `project.kind` v JSON). V čistém Androidu se nespouští pravidla jen pro KMP (v `vitals rules` označená „(jen KMP)“), `vitals test` spustí `testDebugUnitTest` ve všech Android modulech a `vitals lint` jen Android Lint a Kotlin lintery. Příkazy pro iOS řeknou, že projekt nemá iOS část.
+Vitals pozná, jestli jde o KMP, nebo čistý Android projekt (`Typ projektu` v reportu, `project.kind` v JSON), i když moduly používají convention pluginy z `build-logic` (`alias(libs.plugins.myapp.android.application)`). Oblast `android` (targetSdk pro Google Play, compileSdk, minSdk, kapt, R8, namespace, manifest, hesla k podpisu) platí pro čistý Android i Android část KMP. V čistém Androidu se nespouští pravidla jen pro KMP (v `vitals rules` označená „(jen KMP)“), `vitals test` spustí `testDebugUnitTest` ve všech Android modulech a `vitals lint` jen Android Lint a Kotlin lintery. Příkazy pro iOS řeknou, že projekt nemá iOS část.
 
 ## Čisté iOS projekty
 
 Složku bez Gradle, ale s `.xcodeproj`, `.xcworkspace` nebo `Package.swift`, Vitals bere jako čistý iOS projekt:
 
 ```sh
-vitals check                  # oblast ios: Package.resolved, SPM na větvi, CocoaPods, deployment target, Swift, sandboxing
+vitals check                  # oblast ios (SPM, CocoaPods, deployment target, Swift, bitcode, architektury, ATS, schémata) a tests
 vitals run ios                # xcodebuild + simulátor
 vitals test [--scheme X] [--simulator "iPhone 16"]   # xcodebuild test
 vitals build [--release]      # xcodebuild build pro simulátor, bez podepisování
@@ -79,7 +79,11 @@ vitals lint                   # SwiftLint
 vitals clean [project | derived-data | spm-cache]
 ```
 
-`vitals check` a `vitals lint` (se SwiftLintem) fungují všude. Příkazy, které potřebují Xcode (`run ios`, `test`, `build`, `clean derived-data`, `clean spm-cache`, v KMP i `test ios`), na Windows a Linuxu jen vypíšou informační hlášku a skončí s kódem 1. Pravidla oblasti `ios` platí i pro `iosApp` v KMP projektech.
+`vitals check` a `vitals lint` (se SwiftLintem) fungují všude. Příkazy, které potřebují Xcode (`run ios`, `test`, `build`, `clean derived-data`, `clean spm-cache`, v KMP i `test ios`), na Windows a Linuxu jen vypíšou informační hlášku a skončí s kódem 1. Pravidla oblasti `ios` platí i pro `iosApp` v KMP projektech. Tam se navíc kontroluje, jestli je KMP framework na Xcode projekt opravdu napojený (build fáze s `embedAndSignAppleFrameworkForXcode` volá existující modul, CocoaPods, XCFramework).
+
+## Sdílené UI (Compose Multiplatform)
+
+Když Vitals najde Compose Multiplatform, spustí i oblast `ui`: `CADisableMinimumFrameDurationOnPhone` v Info.plist (bez něj Compose na iOS spadne), Android-only API ve sdíleném UI (`R.*`, `LocalContext`, Hilt), chybějící překlady v `composeResources` a závislost `compose.components.resources`. Bez Compose MP se oblast přeskočí.
 
 ## Konfigurace (`vitals.toml`)
 

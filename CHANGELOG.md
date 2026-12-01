@@ -5,6 +5,23 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.2.0]
+
+### Přidáno
+
+- `vitals check` je výrazně důkladnější: 34 nových pravidel (celkem 62), přehled v [docs/RULES.md](docs/RULES.md). Všechna čtou jen statické soubory, takže běží i na Windows a Linuxu.
+- Nová oblast `android` (čistý Android i Android část KMP): targetSdk pod požadavkem Google Play (AND-001), compileSdk nižší než targetSdk (AND-002), příliš nízký minSdk (AND-003), kapt místo KSP (AND-004), release bez R8 (AND-005), chybějící namespace (AND-006), zastaralé Android vlastnosti v gradle.properties (AND-007), rizikový manifest: usesCleartextTraffic, debuggable (AND-008), komponenta s intent-filter bez android:exported (AND-009) a heslo k podpisovému klíči v build skriptu (AND-010).
+- Oblast `ui` pro Compose Multiplatform (spouští se jen se sdíleným UI): chybějící CADisableMinimumFrameDurationOnPhone v Info.plist (UI-001), Android-only API ve sdíleném UI (UI-002), chybějící překlady v composeResources (UI-003) a composeResources bez compose.components.resources (UI-004).
+- Oblast `tests`: commonMain bez testů (TEST-001), commonTest bez kotlin("test") (TEST-002), Android moduly bez testů (TEST-003) a čistý iOS projekt bez testovacího targetu (TEST-004).
+- Oblast `ios`: chybějící sdílené schéma (IOS-008), bitcode (IOS-009), vyřazená arm64 / VALID_ARCHS (IOS-010), vypnutá App Transport Security (IOS-011), Podfile bez platformy nebo s nižší platformou (IOS-012), .gitignore bez xcuserdata (IOS-013), Carthage (IOS-014). V KMP navíc framework nenapojený na Xcode (IOS-015), build fáze volající neexistující Gradle modul (IOS-016) a CocoaPods framework s vyšším deployment targetem než aplikace (IOS-017).
+- Oblast `build`: buildscript/apply plugin (BUILD-018), jcenter() (BUILD-019), zastaralý Gradle a Gradle příliš starý pro Kotlin 2 (BUILD-020).
+- Oblast `deps` i pro čistý Android: dynamické verze jako `1.+` (DEPS-005), SNAPSHOT závislosti (DEPS-006) a stejná knihovna v různých verzích (DEPS-007).
+
+### Změněno
+
+- Typ modulu se pozná i podle convention pluginů z `build-logic` (`myapp.android.application`, `myapp.kmp.library`) a podle složek (`src/commonMain`, `AndroidManifest.xml`). Projekty jako Now in Android se tak správně berou jako Android projekt.
+- `vitals check --area` zná oblast `android`.
+
 ## [0.1.2]
 
 ### Opraveno
