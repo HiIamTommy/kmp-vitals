@@ -613,7 +613,7 @@ fn normalize_plugin_id(id: &str) -> String {
 }
 
 /// Složky, které se nikdy neprocházejí.
-const SKIP_DIRS: &[&str] = &[
+pub const SKIP_DIRS: &[&str] = &[
     "build",
     ".gradle",
     ".git",
