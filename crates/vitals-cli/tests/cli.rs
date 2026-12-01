@@ -875,3 +875,71 @@ fn clean_all_removes_everything_for_project() {
     assert!(!h.join("Library/Developer/Xcode/DerivedData").exists());
     assert!(dir.path().join("settings.gradle.kts").exists());
 }
+
+/// Falešné SDK se dvěma připojenými Android zařízeními.
+#[cfg(unix)]
+fn fake_devices_sdk(devices: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let sdk = tempfile::tempdir().unwrap();
+    let tools = sdk.path().join("platform-tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let script = format!(
+        "#!/bin/sh\n\
+serial=''\n\
+if [ \"$1\" = \"-s\" ]; then serial=$2; shift; shift; fi\n\
+case \"$1 $2\" in\n\
+  \"devices -l\") printf 'List of devices attached\\n{devices}\\n' ;;\n\
+  \"emu avd\") echo Pixel_8_API_35; echo OK ;;\n\
+  \"shell getprop\") echo 15 ;;\n\
+  \"shell monkey\") echo \"launched on $serial $ANDROID_SERIAL\" ;;\n\
+  *) exit 0 ;;\n\
+esac\n"
+    );
+    let adb = tools.join("adb");
+    std::fs::write(&adb, script).unwrap();
+    std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sdk
+}
+
+#[cfg(unix)]
+#[test]
+fn devices_and_run_on_selected_device() {
+    let two = "emulator-5554 device product:sdk model:sdk_gphone64 transport_id:1\\nR58M123 device product:a model:Galaxy_S23 transport_id:2";
+    let sdk = fake_devices_sdk(two);
+    let env = [("ANDROID_HOME", sdk.path().to_str().unwrap())];
+    let (code, out, err) = vitals_env(&["devices", "--json"], &env);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let names: Vec<&str> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Pixel_8_API_35", "Galaxy S23"]);
+
+    let script = "echo \"serial: $ANDROID_SERIAL\"\necho 'BUILD SUCCESSFUL in 1s'";
+    let dir = project_with_fake_gradle("android-only", script);
+    let p = dir.path().to_str().unwrap();
+    // Dvě zařízení bez --device: srozumitelná chyba ještě před buildem.
+    let (code, _, err) = vitals_env(&["-C", p, "run", "--no-check"], &env);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("víc Android zařízení"), "{err}");
+    // --device podle názvu: Gradle dostane ANDROID_SERIAL.
+    let (_, out, err) = vitals_env(
+        &[
+            "-C",
+            p,
+            "run",
+            "--device",
+            "galaxy s23",
+            "--no-check",
+            "--verbose",
+        ],
+        &env,
+    );
+    assert!(out.contains("serial: R58M123"), "{out}{err}");
+    let (code, _, err) = vitals_env(&["-C", p, "run", "ios", "--device", "R58M123"], &env);
+    assert_eq!(code, 2);
+    assert!(err.contains("Android zařízení"), "{err}");
+}

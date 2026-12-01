@@ -2,6 +2,7 @@ mod build;
 mod cache;
 mod check;
 mod deps;
+mod devices;
 mod fix;
 mod lint;
 mod logs;
@@ -94,6 +95,10 @@ enum Command {
         /// iOS: simulátor (název nebo UDID). Výchozí je běžící iPhone, jinak nejnovější.
         #[arg(long)]
         simulator: Option<String>,
+        /// Zařízení, emulátor nebo simulátor (název, serial nebo UDID, viz `vitals devices`).
+        /// Vypnutý emulátor nastartuje, podle zařízení pozná i platformu.
+        #[arg(long, short)]
+        device: Option<String>,
         /// Jen vypsat, co jde spustit (platformy, varianty, schémata, konfigurace), a nic nespouštět.
         #[arg(long)]
         list: bool,
@@ -149,6 +154,16 @@ enum Command {
         /// Další argumenty pro Gradle za `--`.
         #[arg(last = true)]
         extra: Vec<String>,
+    },
+    /// Android zařízení a emulátory, iOS simulátory a připojené iPhony (iOS jen na macOS).
+    Devices {
+        #[command(subcommand)]
+        action: Option<DevicesAction>,
+        /// Ukázat i všechny vypnuté simulátory.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Ukáže zastaralé knihovny, pluginy, Gradle a iOS závislosti, s --update je aktualizuje.
     ///
@@ -280,6 +295,15 @@ enum DaemonsAction {
 }
 
 #[derive(Subcommand)]
+enum DevicesAction {
+    /// Nastartuje emulátor nebo simulátor a počká, až naběhne.
+    Boot {
+        /// Název nebo id (viz `vitals devices`).
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum CacheAction {
     /// Smaže staré a nepoužívané verze (verze aktuálního projektu nechá).
     Prune {
@@ -404,6 +428,7 @@ fn main() -> ExitCode {
             scheme,
             configuration,
             simulator,
+            device,
             list,
             exec,
         } => run::run(
@@ -421,6 +446,7 @@ fn main() -> ExitCode {
                 scheme: scheme.as_deref(),
                 configuration: configuration.as_deref(),
                 simulator: simulator.as_deref(),
+                device: device.as_deref(),
                 list,
                 exec: exec.into_options(),
             },
@@ -443,6 +469,10 @@ fn main() -> ExitCode {
             verbose,
             extra,
         }),
+        Command::Devices { action, all, json } => match action {
+            None => devices::list(&cli.project, json, all),
+            Some(DevicesAction::Boot { name }) => devices::boot(&cli.project, &name),
+        },
         Command::Deps {
             update,
             no_major,
