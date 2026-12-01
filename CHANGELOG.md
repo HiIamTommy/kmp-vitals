@@ -5,6 +5,14 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.10.0]
+
+### Přidáno
+
+- `vitals ci`: vygeneruje `.gitlab-ci.yml` podle projektu (KMP, čistý Android, čistý iOS). Joby `check`, `android:lint`, `android:test` (JUnit report v merge requestu), `android:build` (APK jako artefakt) na Linuxu v image s Android SDK podle `compileSdk`, `ios:test` a `ios:build` na macOS runneru, SwiftLint v Linux kontejneru, když projekt má `.swiftlint.yml`. Cache Gradle a Kotlin/Native, Vitals se v CI stáhne ve stejné verzi.
+- `vitals ci --github`: totéž pro GitHub Actions (`.github/workflows/vitals.yml`).
+- Existující soubor `vitals ci` nepřepíše bez ukázání rozdílu a potvrzení (`--yes`), `--dry-run` jen ukáže rozdíl, `--print` vypíše konfiguraci.
+
 ## [0.9.0]
 
 ### Přidáno

@@ -964,3 +964,64 @@ fn build_profile_shows_slowest_tasks_and_tips() {
         .join(".vitals/profile/vitals-profile.init.gradle")
         .exists());
 }
+
+#[test]
+fn ci_writes_gitlab_config_and_shows_diff_before_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(&fixture("compose-mp"), dir.path());
+    let root = dir.path().to_str().unwrap();
+
+    let (code, out, err) = vitals(&["-C", root, "ci"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("GitLab CI pro Kotlin Multiplatform"), "{out}");
+    assert!(
+        out.contains("android:test") && out.contains("ios:build"),
+        "{out}"
+    );
+    let file = dir.path().join(".gitlab-ci.yml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("vitals test ios"), "{text}");
+    assert!(text.contains("-scheme iosApp"), "{text}");
+
+    // Podruhé už není co měnit.
+    let (code, out, _) = vitals(&["-C", root, "ci"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("je aktuální"), "{out}");
+
+    // Ruční úprava: bez terminálu a bez --yes nic nepřepíše a ukáže rozdíl.
+    std::fs::write(&file, text.replace("vitals check", "vitals check --fast")).unwrap();
+    let (code, out, _) = vitals(&["-C", root, "ci"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("-     - vitals check --fast"), "{out}");
+    assert!(out.contains("+     - vitals check\n"), "{out}");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("--fast"));
+
+    let (code, _, _) = vitals(&["-C", root, "ci", "--yes"]);
+    assert_eq!(code, 0);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+#[test]
+fn ci_github_for_android_only_project() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(&fixture("android-only"), dir.path());
+    let root = dir.path().to_str().unwrap();
+    let (code, out, err) = vitals(&["-C", root, "ci", "--github"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let text = std::fs::read_to_string(dir.path().join(".github/workflows/vitals.yml")).unwrap();
+    assert!(text.contains("runs-on: ubuntu-latest"), "{text}");
+    assert!(text.contains("vitals test android"), "{text}");
+    assert!(!text.contains("macos"), "{text}");
+    assert!(!dir.path().join(".gitlab-ci.yml").exists());
+}
+
+#[test]
+fn ci_print_for_ios_only_project() {
+    let p = fixture("ios-only");
+    let (code, out, _) = vitals(&["-C", p.to_str().unwrap(), "ci", "--print"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("extends: .macos"), "{out}");
+    assert!(out.contains("vitals build"), "{out}");
+    assert!(!out.contains("android"), "{out}");
+    assert!(!out.contains("GRADLE_USER_HOME"), "{out}");
+}
