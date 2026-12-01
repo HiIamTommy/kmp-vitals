@@ -5,6 +5,13 @@ Sekce s číslem verze se při vydání použije jako text GitHub Release.
 
 ## [Unreleased]
 
+## [0.1.2]
+
+### Opraveno
+
+- `vitals test`, `vitals build` a `vitals run ios` v čistém iOS projektu (xcodebuild) už na konci nevypisují počty Gradle tasků („spuštěno 0 tasků, beze změny 0“), které tu nedávaly smysl.
+- `vitals test` v čistém iOS projektu vypíše, kolik testů prošlo, selhalo a bylo přeskočeno, a vyjmenuje selhané testy (XCTest i Swift Testing). Když xcodebuild neprovede žádný test, upozorní, že schéma nejspíš nemá test target.
+
 ## [0.1.1]
 
 ### Opraveno
