@@ -102,6 +102,12 @@ fn print(project: &Project, p: &Profile, top: usize) {
     );
     let work = p.work_ms().max(1);
     let slow = p.slowest(top);
+    if executed * 10 < p.tasks.len() {
+        eprintln!(
+            "  {}",
+            style::dim("Skoro nic se nestavělo (beze změny nebo z cache). Celý build změříš přes `vitals build --profile -- --rerun-tasks`.")
+        );
+    }
     if !slow.is_empty() {
         eprintln!();
         eprintln!("{}", style::bold("Nejpomalejší tasky"));

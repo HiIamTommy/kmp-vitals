@@ -108,7 +108,7 @@ stop_app "$APP_ID"
 vt run-release 0 run android --release --no-check
 if wait_for 30 app_running "$APP_ID"; then ok "run --release spustí aplikaci"; else bad "run --release: aplikace neběží"; fi
 vt run-device 0 run --device "$SERIAL" --no-check
-vt run-device-bad 1 run --device not-a-device --no-check
+vt run-device-bad 2 run --device not-a-device --no-check
 expect_out "neznámé zařízení ukáže chybu" "not-a-device"
 
 # --- Testy a build ---
@@ -118,8 +118,11 @@ vt test-android 0 test android
 vt test-all 0 test --all
 vt build 0 build
 vt build-release 0 build --release
-vt build-profile 0 build --profile --top 5
-expect_out "build --profile ukáže nejpomalejší tasky" ":[A-Za-z]+:[A-Za-z]+"
+vt build-profile-cached 0 build --profile --top 5
+expect_out "build --profile bez práce poradí --rerun-tasks" "rerun-tasks"
+vt build-profile 0 build --profile --top 5 -- --rerun-tasks
+expect_out "build --profile ukáže nejpomalejší tasky" "Nejpomalejší tasky"
+expect_out "build --profile ukáže druhy práce" "Podle druhu práce"
 vt gradle 0 gradle help
 vt gradle-fail 1 gradle neexistujiciTask
 expect_out "selhaný gradle ukáže čitelnou chybu" "neexistujiciTask"

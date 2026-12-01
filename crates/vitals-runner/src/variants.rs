@@ -341,20 +341,63 @@ impl AndroidVariants {
     }
 
     /// Najde variantu podle názvu (bez ohledu na velikost písmen). Samotný název build typu
-    /// (`staging`) vybere výchozí flavors s tím build typem.
+    /// (`staging`) vybere výchozí flavors s tím build typem, samotný flavor (`pro`) nebo
+    /// kombinace flavors (`proDev`) variantu s build typem `debug`.
     pub fn find(&self, name: &str) -> Option<Variant> {
+        self.find_for(name, "debug")
+    }
+
+    /// Jako [`find`](Self::find), jen flavor bez build typu doplní `build_type`
+    /// (`--variant pro --release` → `proRelease`).
+    pub fn find_for(&self, name: &str, build_type: &str) -> Option<Variant> {
         let lower = name.to_lowercase();
-        if let Some(v) = self
-            .variants()
-            .into_iter()
-            .find(|v| v.name.to_lowercase() == lower)
-        {
-            return Some(v);
+        let all = self.variants();
+        if let Some(v) = all.iter().find(|v| v.name.to_lowercase() == lower) {
+            return Some(v.clone());
         }
-        self.build_types
+        if let Some(t) = self
+            .build_types
             .iter()
             .find(|t| t.name.to_lowercase() == lower)
-            .map(|t| self.default_variant(&t.name))
+        {
+            return Some(self.default_variant(&t.name));
+        }
+        // Celá kombinace flavors bez build typu.
+        let with_type = format!("{lower}{}", build_type.to_lowercase());
+        if let Some(v) = all.iter().find(|v| v.name.to_lowercase() == with_type) {
+            return Some(v.clone());
+        }
+        // Jeden flavor: v ostatních dimenzích výchozí flavors.
+        let groups = self.flavor_groups();
+        let defaults = self.default_flavors();
+        let (gi, flavor) = groups.iter().enumerate().find_map(|(i, g)| {
+            g.iter()
+                .find(|f| f.name.to_lowercase() == lower)
+                .map(|f| (i, *f))
+        })?;
+        let mut combo: Vec<&Flavor> = defaults;
+        if gi < combo.len() {
+            combo[gi] = flavor;
+        }
+        let bt = self
+            .build_types
+            .iter()
+            .find(|t| t.name == build_type)
+            .cloned()
+            .unwrap_or(BuildType {
+                name: build_type.to_string(),
+                app_id_suffix: None,
+            });
+        Some(self.make(&combo, &bt))
+    }
+
+    /// Unit testy výchozí debug varianty (`testDebugUnitTest`, s flavory `testFreeDebugUnitTest`).
+    /// Samotné `testDebugUnitTest` je s flavory nejednoznačné a Gradle ho odmítne.
+    pub fn unit_test_task(&self) -> String {
+        format!(
+            "test{}UnitTest",
+            capitalize(&self.default_variant("debug").name)
+        )
     }
 
     pub fn has_flavors(&self) -> bool {
@@ -387,6 +430,7 @@ android {
         assert_eq!(names, ["debug", "release"]);
         let d = v.default_variant("debug");
         assert_eq!(d.install_task(), "installDebug");
+        assert_eq!(v.unit_test_task(), "testDebugUnitTest");
         assert_eq!(d.app_id.as_deref(), Some("com.example.app.debug"));
         assert_eq!(
             v.default_variant("release").app_id.as_deref(),
@@ -439,6 +483,19 @@ android {
         );
         assert_eq!(v.find("staging").unwrap().name, "freeProdStaging");
         assert!(v.find("nope").is_none());
+        // Flavor bez build typu: ostatní dimenze výchozí, build typ debug nebo zadaný.
+        assert_eq!(v.find("paid").unwrap().name, "paidProdDebug");
+        assert_eq!(v.find("dev").unwrap().name, "freeDevDebug");
+        assert_eq!(v.find("paidDev").unwrap().name, "paidDevDebug");
+        assert_eq!(
+            v.find_for("paid", "release").unwrap().name,
+            "paidProdRelease"
+        );
+        assert_eq!(
+            v.find_for("dev", "staging").unwrap().app_id.as_deref(),
+            Some("com.example.app.free.staging")
+        );
+        assert_eq!(v.unit_test_task(), "testFreeProdDebugUnitTest");
     }
 
     #[test]
