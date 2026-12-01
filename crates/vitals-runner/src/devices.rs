@@ -273,11 +273,11 @@ fn ios_physical() -> Vec<Device> {
 /// Všechna zařízení. iOS jen na macOS.
 pub fn list_all(root: &Path) -> Vec<Device> {
     let mut out = Vec::new();
-    if let Some(connected) = android_connected(root) {
-        let avds = android_avds(root, &connected);
-        out.extend(connected);
-        out.extend(avds);
-    }
+    // Vypnuté emulátory ukaž, i když adb nejde spustit (např. chybí platform-tools v PATH).
+    let connected = android_connected(root).unwrap_or_default();
+    let avds = android_avds(root, &connected);
+    out.extend(connected);
+    out.extend(avds);
     if cfg!(target_os = "macos") {
         out.extend(ios_physical());
         if let Ok(sims) = ios::list_simulators() {
