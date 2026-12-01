@@ -1,6 +1,7 @@
 mod build;
 mod cache;
 mod check;
+mod ci;
 mod deps;
 mod devices;
 mod fix;
@@ -199,6 +200,26 @@ enum Command {
         /// Nepoužít uložené verze (cache platí 6 hodin).
         #[arg(long)]
         refresh: bool,
+    },
+    /// Vygeneruje CI konfiguraci podle projektu: `.gitlab-ci.yml`, s --github workflow
+    /// pro GitHub Actions.
+    ///
+    /// Joby volají Vitals: check, lint, testy a build. Android a Gradle běží na Linuxu
+    /// (image s Android SDK), iOS na macOS runneru, SwiftLint v Linux kontejneru.
+    /// Existující soubor nepřepíše bez ukázání rozdílu a potvrzení.
+    Ci {
+        /// GitHub Actions (`.github/workflows/vitals.yml`) místo GitLab CI.
+        #[arg(long)]
+        github: bool,
+        /// Jen vypsat konfiguraci na výstup, nic nezapisovat.
+        #[arg(long, conflicts_with_all = ["dry_run", "yes"])]
+        print: bool,
+        /// Ukázat rozdíl proti existujícímu souboru, nic nezapisovat.
+        #[arg(long)]
+        dry_run: bool,
+        /// Přepsat existující soubor bez potvrzení.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Živé logy jen tvé aplikace (Android: logcat, iOS: simulátor), pády zvýrazní.
     ///
@@ -497,6 +518,18 @@ fn main() -> ExitCode {
             dry_run,
             json,
             refresh,
+        }),
+        Command::Ci {
+            github,
+            print,
+            dry_run,
+            yes,
+        } => ci::run(ci::CiArgs {
+            path: &cli.project,
+            github,
+            print,
+            dry_run,
+            yes,
         }),
         Command::Logs {
             platform,

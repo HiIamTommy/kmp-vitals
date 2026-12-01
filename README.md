@@ -61,6 +61,10 @@ vitals build [--release]
 vitals build --profile        # nejpomalejší tasky, čas podle druhu práce, tipy na zrychlení
 vitals gradle <cokoli>        # libovolné argumenty přímo do ./gradlew
 
+vitals ci                     # vygeneruje .gitlab-ci.yml podle projektu
+vitals ci --github            # GitHub Actions workflow místo GitLabu
+vitals ci --dry-run | --print # jen ukázat rozdíl / celý obsah
+
 vitals lint                   # lintery pro Android i iOS
 vitals lint android | ios     # jen jedna platforma
 vitals lint --fix             # opraví, co jde (lintFix, ktlintFormat, spotlessApply, swiftlint --fix)
@@ -95,6 +99,8 @@ Samotné `vitals run` spustí jedinou aplikaci projektu (čistý Android, čist�
 `vitals devices` vypíše připojená Android zařízení a běžící emulátory (`adb devices`), vypnuté emulátory (AVD z `emulator -list-avds`), na macOS i iOS simulátory a připojené iPhony (`xcrun devicectl`). `vitals run --device <název nebo id>` podle zařízení sám pozná platformu: Androidu předá zařízení přes `ANDROID_SERIAL` (Gradle i adb), vypnutý emulátor nejdřív nastartuje a počká, než naběhne; u iOS vybere simulátor. Názvy se porovnávají bez ohledu na velikost písmen a podtržítka (`--device "pixel 8 api 35"`). Bez `--device` a s víc připojenými Android zařízeními `vitals run` skončí s jejich seznamem ještě před buildem; když není připojené nic a existuje emulátor, nastartuje ho. Fyzické iPhony Vitals zobrazí, ale spouštět na nich zatím neumí (potřebují podepisování).
 
 `vitals build --profile` pustí build s malým init skriptem, který změří konfiguraci a každý task (bez Build Scanu, nic neposílá ven, funguje i s configuration cache). Vypíše nejpomalejší tasky, čas rozdělený podle druhu práce (kompilace Kotlinu, Kotlin/Native a linkování frameworku, Android resources, dex, testy), kolik tasků bylo up-to-date nebo z cache, a konkrétní tipy podle `gradle.properties` (build cache, configuration cache, paralelní build, paměť Gradle). Profil se uloží do `.vitals/profile/` a při dalším běhu se stejnými argumenty Vitals ukáže, o kolik je build rychlejší nebo pomalejší. Jen pro Gradle; u čistě iOS projektu použijte Xcode Build Timeline.
+
+`vitals ci` vygeneruje `.gitlab-ci.yml` podle toho, co projekt má. Joby volají Vitals, takže CI dělá totéž co `vitals check`, `vitals lint`, `vitals test` a `vitals build` na počítači (Vitals si stáhne z GitHub Releases ve stejné verzi). Android a Gradle běží na Linuxu v image `ghcr.io/cirruslabs/android-sdk` s API levelem podle `compileSdk`, výsledky testů se ukážou v merge requestu a APK se uloží jako artefakt. iOS (testy sdíleného kódu na simulátoru, build aplikace přes `xcodebuild` bez podepisování, u čistého iOS `vitals test` a `vitals build`) běží na macOS runneru: na gitlab.com jsou hosted macOS runnery jen v Premium/Ultimate (tag `saas-macos-medium-m1`), pro vlastní Mac runner stačí upravit `tags` a `image` v šabloně `.macos`. SwiftLint běží v levném Linux kontejneru, pokud projekt má `.swiftlint.yml`. Cache Gradle a Kotlin/Native se ukládá mezi běhy. Soubor je běžný YAML na úpravy; když ho později upravíte, `vitals ci` ukáže rozdíl a bez potvrzení nic nepřepíše. `vitals ci --github` vytvoří ekvivalent pro GitHub Actions (`.github/workflows/vitals.yml`).
 
 Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické soubory, pár ms); vypíná se přes `--no-check`. Přepínač `--verbose` ukáže celý výstup Gradle, další argumenty pro Gradle jdou za `--` (`vitals build -- --scan`). Celý log každého běhu je v `.vitals/logs/`, doby buildů v `.vitals/history/`. Složka `.vitals/` má vlastní `.gitignore`.
 

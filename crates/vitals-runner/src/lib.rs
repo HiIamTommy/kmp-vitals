@@ -6,6 +6,7 @@
 
 pub mod android;
 pub mod cache;
+pub mod ci;
 pub mod clean;
 pub mod daemons;
 pub mod deps;
