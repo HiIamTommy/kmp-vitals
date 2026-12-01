@@ -34,6 +34,18 @@ pub struct Config {
     pub rules: RulesConfig,
     pub paths: PathsConfig,
     pub run: RunConfig,
+    pub deps: DepsConfig,
+}
+
+/// `[deps]`: nastavení pro `vitals deps`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct DepsConfig {
+    /// Maven repozitáře, kde hledat nové verze (např. firemní Nexus). Prázdné = Google Maven,
+    /// Maven Central a Gradle Plugin Portal.
+    pub repositories: Vec<String>,
+    /// Položky, které `vitals deps` nehlásí a `--update` nemění (název, alias, souřadnice nebo ID pluginu).
+    pub ignore: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -39,6 +39,11 @@ vitals check --fix            # opraví, co jde opravit automaticky (ukáže zm�
 vitals doctor --fix --dry-run # totéž, jen ukáže změny (doctor = check)
 vitals rules                  # seznam všech pravidel
 
+vitals deps                   # zastaralé knihovny, pluginy, Gradle, SPM a CocoaPods + kompatibilita
+vitals deps --update          # aktualizuje všechno (ukáže diff a zeptá se)
+vitals deps --update kotlin ktor   # jen vybrané položky
+vitals deps --update --no-major    # jen minor a patch verze
+
 vitals run                    # pozná typ projektu a spustí jeho aplikaci (debug)
 vitals run --list             # co jde spustit: platformy, varianty, schémata, konfigurace
 vitals run android            # debug varianta + spuštění aplikace přes adb
@@ -67,6 +72,8 @@ vitals clean konan | gradle-cache
 Samotné `vitals run` spustí jedinou aplikaci projektu (čistý Android, čistý iOS). V KMP projektu s Androidem i iOS spustí Android, protože jde na každém systému a nepotřebuje simulátor; jinou výchozí platformu nastavíš ve `vitals.toml` (`[run] target = "ios"`) a vždy jde napsat `vitals run ios`. Spouští se debug: u Androidu varianta s build typem `debug` (s product flavors ta s `isDefault = true`, jinak abecedně první, stejně jako Android Studio), u iOS konfigurace z Run akce schématu (obvykle Debug). Před buildem `vitals run` vypíše zvolenou variantu nebo schéma a konfiguraci a pod tím ostatní, každou s příkazem, kterým se spustí. Varianty se čtou z `buildTypes` a `productFlavors` v build skriptu aplikace, schémata z `xcshareddata` i `xcuserdata` a konfigurace z `project.pbxproj`. Build typy a flavors z convention pluginů Vitals nevidí; `--variant` s neznámým názvem se přesto zkusí.
 
 `vitals check --fix` (nebo `vitals doctor --fix`) opraví nálezy, u kterých existuje jedna bezpečná úprava: halda Gradle daemonu, build cache, paralelní build a configuration cache v `gradle.properties`, smazání zastaralých vlastností a `kotlin.native.cacheKind=none`, `jcenter()` → `mavenCentral()`, `android()` → `androidTarget()`, verze Compose compiler pluginu podle Kotlinu, sjednocení stejné knihovny na nejvyšší použitou verzi (stejnou verzi by stejně vybral Gradle), `ENABLE_BITCODE = NO`, `xcuserdata/` v `.gitignore` a `CADisableMinimumFrameDurationOnPhone` v Info.plist. Seznam je i v [docs/RULES.md](docs/RULES.md). Nejdřív vypíše, co a kde změní (jako diff), a zapíše až po potvrzení; `--yes` zapíše bez ptaní, `--dry-run` nic nezapíše. Co vypadá jako úmyslné nastavení (`org.gradle.parallel=false`, `android.enableJetifier=true`), nechá být a řekne proč. Konce řádků (Windows `\r\n`) zůstanou. Po zápisu znovu spustí kontrolu a ukáže nové skóre. S `--json` vypíše změny jako JSON a zapisuje jen s `--yes`.
+
+`vitals deps` přečte verze z version catalogu (`[versions]` i verze přímo u knihoven a pluginů), z build skriptů (`"group:name:1.0"`, `id("…") version "…"`), z Gradle wrapperu, z `Package.resolved` (SPM) a z `Podfile.lock` (CocoaPods). Nejnovější stabilní verze hledá v Google Maven, Maven Central a Gradle Plugin Portal (alpha, beta, RC a dev verze vynechá), Gradle na services.gradle.org, SPM balíčky přes `git ls-remote` a pody v CDN CocoaPods. Na síť jde přes `curl`, takže použije systémové certifikáty a proxy; výsledky si na 6 hodin uloží do `.vitals/cache` (`--refresh` je načte znovu). Klíč v `[versions]`, který sdílí víc knihoven, se aktualizuje jen na verzi, kterou mají všechny. Kompatibilita: s Kotlinem se aktualizuje i Compose compiler plugin a KSP (u starého číslování `2.1.0-1.0.29` se Kotlin zvedne jen na verzi, pro kterou KSP existuje), AGP zvedne Gradle na minimální podporovanou verzi a u nové major verze Gradle nebo u SKIE upozorní, co ověřit. `--update` mění catalog, build skripty a wrapper (wrapper s `distributionSha256Sum` nechá na `./gradlew wrapper --gradle-version`); iOS závislosti jen vypíše, protože jejich verze určuje Xcode nebo `pod update`. Vlastní repozitáře (Nexus, Artifactory) a ignorované položky jdou do `vitals.toml`.
 
 Před `run`, `test` a `build` proběhne rychlá kontrola projektu (jen statické soubory, pár ms); vypíná se přes `--no-check`. Přepínač `--verbose` ukáže celý výstup Gradle, další argumenty pro Gradle jdou za `--` (`vitals build -- --scan`). Celý log každého běhu je v `.vitals/logs/`, doby buildů v `.vitals/history/`. Složka `.vitals/` má vlastní `.gitignore`.
 
@@ -115,6 +122,10 @@ test-module = ":shared"
 ios-scheme = "iosApp"
 ios-configuration = "Debug"
 ios-simulator = "iPhone 16 Pro"
+
+[deps]
+repositories = ["https://nexus.firma.cz/repository/maven-public/"]  # místo Google, Central a Plugin Portal
+ignore = ["compose-multiplatform", "com.squareup.okhttp3:okhttp"]   # nehlásit a neaktualizovat
 ```
 
 ## Vývoj
