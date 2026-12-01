@@ -370,3 +370,100 @@ fn lint_ios_runs_only_kotlin_linters_and_skips_swiftlint() {
         assert_eq!(v["skipped"][0]["tool"], "swiftlint");
     }
 }
+
+#[test]
+fn run_list_shows_variants_and_commands() {
+    let p = fixture("android-flavors");
+    let (code, out, _) = vitals(&["-C", p.to_str().unwrap(), "run", "--list"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("* playDebug"), "{out}");
+    assert!(
+        out.contains("vitals run --variant huaweiStaging  com.example.flavors.huawei.staging"),
+        "{out}"
+    );
+
+    let p = fixture("compose-mp");
+    let (code, out, _) = vitals(&["-C", p.to_str().unwrap(), "run", "--list"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("vitals run android --release"), "{out}");
+    assert!(out.contains("vitals run ios --scheme iosApp"), "{out}");
+    assert!(
+        out.contains("vitals run ios --configuration Release"),
+        "{out}"
+    );
+}
+
+#[test]
+fn run_rejects_mixed_platform_options() {
+    let p = fixture("compose-mp");
+    let (code, _, err) = vitals(&[
+        "-C",
+        p.to_str().unwrap(),
+        "run",
+        "--variant",
+        "debug",
+        "--scheme",
+        "iosApp",
+    ]);
+    assert_eq!(code, 2);
+    assert!(err.contains("Vyber platformu"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn bare_run_picks_target_and_default_variant() {
+    let script = "echo \"args: $*\"\necho 'BUILD SUCCESSFUL in 1s'";
+    // KMP s Androidem i iOS: Android a nápověda k iOS.
+    let dir = project_with_fake_gradle("compose-mp", script);
+    let (_, out, err) = vitals(&[
+        "-C",
+        dir.path().to_str().unwrap(),
+        "run",
+        "--no-check",
+        "--verbose",
+    ]);
+    assert!(err.contains("spouštím Android"), "{err}");
+    assert!(err.contains("`vitals run ios`"), "{err}");
+    assert!(err.contains("vitals run android --release"), "{err}");
+    assert!(out.contains("args: :composeApp:installDebug"), "{out}");
+
+    // Flavors: výchozí flavor (isDefault) s debug build typem a výpis dalších variant.
+    let dir = project_with_fake_gradle("android-flavors", script);
+    let path = dir.path().to_str().unwrap();
+    let (_, out, err) = vitals(&["-C", path, "run", "--no-check", "--verbose"]);
+    assert!(out.contains("args: :app:installPlayDebug"), "{out}");
+    assert!(err.contains("Varianta: playDebug"), "{err}");
+    assert!(err.contains("vitals run --variant huaweiDebug"), "{err}");
+    let (_, out, _) = vitals(&[
+        "-C",
+        path,
+        "run",
+        "--variant",
+        "huaweistaging",
+        "--no-check",
+        "--verbose",
+    ]);
+    assert!(out.contains("args: :app:installHuaweiStaging"), "{out}");
+    let (_, out, _) = vitals(&["-C", path, "run", "--release", "--no-check", "--verbose"]);
+    assert!(out.contains("args: :app:installPlayRelease"), "{out}");
+
+    // vitals.toml: výchozí platforma.
+    let dir = project_with_fake_gradle("compose-mp", script);
+    std::fs::write(
+        dir.path().join("vitals.toml"),
+        "[run]\ntarget = \"android\"\n",
+    )
+    .unwrap();
+    let (_, _, err) = vitals(&["-C", dir.path().to_str().unwrap(), "run", "--no-check"]);
+    assert!(err.contains("podle [run] target"), "{err}");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn bare_run_in_ios_project_needs_macos() {
+    let p = fixture("ios-only");
+    let (code, _, err) = vitals(&["-C", p.to_str().unwrap(), "run"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("spouštím iOS"), "{err}");
+    assert!(err.contains("potřebuje macOS s Xcode"), "{err}");
+}

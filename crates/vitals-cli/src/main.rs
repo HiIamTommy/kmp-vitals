@@ -2,6 +2,7 @@ mod build;
 mod check;
 mod lint;
 mod ops;
+mod run;
 mod style;
 
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use vitals_core::{Area, Severity};
+use vitals_runner::tasks::AppTarget;
 
 /// Vitals: kontrola zdraví a jednodušší build Kotlin Multiplatform, Android a iOS projektů.
 #[derive(Parser)]
@@ -48,22 +50,36 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Sestaví a spustí aplikaci (android, ios, desktop, web).
+    /// Sestaví a spustí aplikaci. Bez platformy pozná typ projektu sám.
+    ///
+    /// Spouští debug (Android debug varianta, iOS konfigurace z Run akce schématu, tj. Debug)
+    /// a vypíše, jaké další varianty, schémata a konfigurace projekt má. V KMP projektu
+    /// s Androidem i iOS spustí Android, jinou výchozí platformu nastavíš ve vitals.toml
+    /// (`[run] target = "ios"`).
     Run {
         #[arg(value_enum)]
-        target: RunTargetArg,
+        target: Option<RunTargetArg>,
         /// Modul aplikace (např. :composeApp). Výchozí se zjistí z projektu nebo z vitals.toml.
         #[arg(long, short)]
         module: Option<String>,
-        /// Release varianta.
+        /// Release (Android release varianta, iOS konfigurace Release).
         #[arg(long)]
         release: bool,
-        /// iOS: simulátor (název nebo UDID). Výchozí je běžící iPhone, jinak nejnovější.
+        /// Android: build varianta (např. freeDebug nebo jen build typ staging).
         #[arg(long)]
-        simulator: Option<String>,
+        variant: Option<String>,
         /// iOS: Xcode schéma. Výchozí je název Xcode projektu.
         #[arg(long)]
         scheme: Option<String>,
+        /// iOS: build konfigurace (Debug, Release, Staging, ...).
+        #[arg(long)]
+        configuration: Option<String>,
+        /// iOS: simulátor (název nebo UDID). Výchozí je běžící iPhone, jinak nejnovější.
+        #[arg(long)]
+        simulator: Option<String>,
+        /// Jen vypsat, co jde spustit (platformy, varianty, schémata, konfigurace), a nic nespouštět.
+        #[arg(long)]
+        list: bool,
         #[command(flatten)]
         exec: ExecArgs,
     },
@@ -235,29 +251,34 @@ fn main() -> ExitCode {
             Ok(0)
         }
         Command::Run {
-            target: RunTargetArg::Ios,
-            release,
-            simulator,
-            scheme,
-            exec,
-            ..
-        } => ops::run_ios(
-            &cli.project,
-            ops::IosArgs {
-                scheme: scheme.as_deref(),
-                simulator: simulator.as_deref(),
-                release,
-                verbose: exec.verbose,
-                no_check: exec.no_check,
-            },
-        ),
-        Command::Run {
             target,
             module,
             release,
+            variant,
+            scheme,
+            configuration,
+            simulator,
+            list,
             exec,
-            ..
-        } => run_app(&cli.project, target, module.as_deref(), release, exec),
+        } => run::run(
+            &cli.project,
+            run::RunArgs {
+                target: target.map(|t| match t {
+                    RunTargetArg::Android => AppTarget::Android,
+                    RunTargetArg::Ios => AppTarget::Ios,
+                    RunTargetArg::Desktop => AppTarget::Desktop,
+                    RunTargetArg::Web => AppTarget::Web,
+                }),
+                module: module.as_deref(),
+                release,
+                variant: variant.as_deref(),
+                scheme: scheme.as_deref(),
+                configuration: configuration.as_deref(),
+                simulator: simulator.as_deref(),
+                list,
+                exec: exec.into_options(),
+            },
+        ),
         Command::Lint {
             platform,
             fix,
@@ -315,10 +336,12 @@ fn main() -> ExitCode {
                     vitals_runner::ios::XcodeAction::Build,
                     ops::IosArgs {
                         scheme: scheme.as_deref(),
+                        configuration: None,
                         simulator: None,
                         release,
                         verbose: exec.verbose,
                         no_check: exec.no_check,
+                        run_command: None,
                     },
                 );
             }
@@ -351,37 +374,6 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_app(
-    path: &std::path::Path,
-    target: RunTargetArg,
-    module: Option<&str>,
-    release: bool,
-    exec: ExecArgs,
-) -> anyhow::Result<i32> {
-    use vitals_runner::RunTarget;
-    let target = match target {
-        RunTargetArg::Android => RunTarget::Android,
-        RunTargetArg::Desktop => RunTarget::Desktop,
-        RunTargetArg::Web => RunTarget::Web,
-        RunTargetArg::Ios => unreachable!("run ios má vlastní větev"),
-    };
-    let (project, config) = build::load(path)?;
-    if !project.is_gradle() {
-        anyhow::bail!(
-            "projekt ({}) nemá Gradle, `vitals run {}` tu nejde. Aplikaci spustíš přes `vitals run ios`.",
-            project.kind.label(),
-            match target {
-                RunTarget::Android => "android",
-                RunTarget::Desktop => "desktop",
-                RunTarget::Web => "web",
-            }
-        );
-    }
-    let plan = vitals_runner::plan_run(&project, &config, target, module, release)?;
-    build::install_ctrlc();
-    build::execute(&project, &config, plan, &exec.into_options())
-}
-
 struct TestOptions<'a> {
     target: Option<TestTargetArg>,
     all: bool,
@@ -405,10 +397,12 @@ fn run_tests(path: &std::path::Path, o: TestOptions, exec: ExecArgs) -> anyhow::
             vitals_runner::ios::XcodeAction::Test,
             ops::IosArgs {
                 scheme: o.scheme,
+                configuration: None,
                 simulator: o.simulator,
                 release: false,
                 verbose: exec.verbose,
                 no_check: exec.no_check,
+                run_command: None,
             },
         );
     }

@@ -224,10 +224,14 @@ pub fn clean(
 
 pub struct IosArgs<'a> {
     pub scheme: Option<&'a str>,
+    pub configuration: Option<&'a str>,
     pub simulator: Option<&'a str>,
     pub release: bool,
     pub verbose: bool,
     pub no_check: bool,
+    /// `vitals run`: jak se píše spuštění iOS v příkladech (`vitals run ios`). Když je
+    /// nastavené, vypíše se zvolené schéma, konfigurace a další možnosti.
+    pub run_command: Option<String>,
 }
 
 /// Název systému pro hlášky.
@@ -290,8 +294,14 @@ pub fn xcode(path: &Path, action: ios::XcodeAction, args: IosArgs) -> Result<i32
     if !args.no_check {
         build::quick_check(&project, &config);
     }
-    let plan =
-        ios::plan_ios(&project, &config, args.scheme, args.release).map_err(anyhow::Error::msg)?;
+    let plan = ios::plan_ios(
+        &project,
+        &config,
+        args.scheme,
+        args.configuration,
+        args.release,
+    )
+    .map_err(anyhow::Error::msg)?;
     let sim = if action == ios::XcodeAction::Test {
         let sims = ios::list_simulators().map_err(anyhow::Error::msg)?;
         let wanted = args.simulator.or(config.run.ios_simulator.as_deref());
@@ -334,8 +344,17 @@ pub fn run_ios(path: &Path, args: IosArgs) -> Result<i32> {
     if !args.no_check {
         build::quick_check(&project, &config);
     }
-    let plan =
-        ios::plan_ios(&project, &config, args.scheme, args.release).map_err(anyhow::Error::msg)?;
+    let plan = ios::plan_ios(
+        &project,
+        &config,
+        args.scheme,
+        args.configuration,
+        args.release,
+    )
+    .map_err(anyhow::Error::msg)?;
+    if let Some(cmd) = &args.run_command {
+        crate::run::print_ios_options(&plan, cmd);
+    }
     let sims = ios::list_simulators().map_err(anyhow::Error::msg)?;
     let wanted = args.simulator.or(config.run.ios_simulator.as_deref());
     let sim = ios::choose_simulator(&sims, wanted).map_err(anyhow::Error::msg)?;
