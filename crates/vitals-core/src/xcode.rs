@@ -51,8 +51,11 @@ pub struct PbxProj {
 }
 
 static SETTING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^\s*"?([A-Z][A-Z0-9_]*(?:\[[^\]]*\])?)"?\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*);"#)
-        .unwrap()
+    // Klíče jsou i se smíšenou velikostí písmen (INFOPLIST_KEY_UILaunchScreen_Generation).
+    Regex::new(
+        r#"^\s*"?([A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?)"?\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*);"#,
+    )
+    .unwrap()
 });
 static ISA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bisa\s*=\s*(\w+)\s*;").unwrap());
 static FIELD: LazyLock<Regex> =
@@ -373,6 +376,8 @@ mod tests {
 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "-ObjC";
 				SWIFT_VERSION = 5.0;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 			};
 			name = Debug;
 		};
@@ -417,6 +422,18 @@ mod tests {
         assert!(p.has_test_target());
         assert_eq!(p.product_types.len(), 2);
         assert_eq!(p.configurations, ["Debug"]);
+        // Klíče se smíšenou velikostí písmen (dřív je parser přeskočil).
+        assert_eq!(
+            p.setting_values("INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone")
+                .next()
+                .unwrap()
+                .value,
+            "YES"
+        );
+        assert!(p
+            .setting_values("INFOPLIST_KEY_UILaunchScreen_Generation")
+            .next()
+            .is_some());
     }
 
     #[test]

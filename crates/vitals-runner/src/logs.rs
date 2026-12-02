@@ -434,7 +434,9 @@ pub fn parse_ips(path: &Path, text: &str, own_images: &[String]) -> Option<IosCr
                         f.get("imageOffset").and_then(|o| o.as_u64()).unwrap_or(0)
                     )
                 });
-            let own = own_images.iter().any(|o| o == &image) || image == app;
+            // Debug build z Xcode 16+ má kód aplikace v `<App>.debug.dylib` (ENABLE_DEBUG_DYLIB).
+            let base = image.strip_suffix(".debug.dylib").unwrap_or(&image);
+            let own = own_images.iter().any(|o| o == base) || base == app;
             IosFrame { image, symbol, own }
         })
         .collect();
@@ -580,5 +582,19 @@ mod tests {
         assert!(!c.frames[0].own);
         assert!(c.frames[1].own);
         assert!(c.frames[2].own);
+    }
+
+    /// Skutečný pád z e2e (Xcode 16, debug build): kód aplikace je ve `VitalsE2E.debug.dylib`.
+    #[test]
+    fn ips_debug_dylib_frames_are_own() {
+        let head = r#"{"app_name":"VitalsE2E","timestamp":"2026-12-01 20:22:33.00 +0000","bundleID":"dev.vitals.e2e.ios","name":"VitalsE2E"}"#;
+        let body = r#"{"procName":"VitalsE2E","exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},"faultingThread":0,"usedImages":[{"name":"libswiftCore.dylib"},{"name":"VitalsE2E.debug.dylib"},{"name":"SwiftUI"}],"threads":[{"frames":[{"imageIndex":0,"symbol":"_assertionFailure(_:_:file:line:flags:)"},{"imageIndex":1,"symbol":"static Crasher.crash()"},{"imageIndex":2,"symbol":"static App.main()"}]}]}"#;
+        let text = format!("{head}\n{body}");
+        let c = parse_ips(Path::new("x.ips"), &text, &["VitalsE2E".to_string()]).unwrap();
+        let own: Vec<bool> = c.frames.iter().map(|f| f.own).collect();
+        assert_eq!(own, [false, true, false]);
+        // Bez názvu procesu v own_images rozhodne název aplikace z reportu.
+        let c = parse_ips(Path::new("x.ips"), &text, &[]).unwrap();
+        assert!(c.frames[1].own);
     }
 }

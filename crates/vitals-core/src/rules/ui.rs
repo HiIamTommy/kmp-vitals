@@ -105,9 +105,13 @@ fn frame_duration_key(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     for app in &p.ios_apps {
-        let in_settings = app.pbxproj.as_ref().is_some_and(|x| {
+        // Build setting INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone nepomůže: Xcode do
+        // vygenerovaného Info.plist zapíše jen klíče ze svého seznamu a tenhle mezi nimi není
+        // (ověřeno e2e testem, aplikace s ním na simulátoru spadla).
+        let only_setting = app.pbxproj.as_ref().is_some_and(|x| {
             x.setting_values("INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone")
-                .any(|s| s.value.eq_ignore_ascii_case("YES"))
+                .next()
+                .is_some()
         });
         let plists: Vec<&PathBuf> = app
             .info_plists
@@ -117,16 +121,43 @@ fn frame_duration_key(meta: &RuleMeta, p: &Project) -> Vec<Finding> {
         let in_plist = plists
             .iter()
             .any(|f| p.read_to_string(f).is_some_and(|t| FRAME_KEY.is_match(&t)));
-        if in_settings || in_plist {
+        if in_plist {
             continue;
         }
-        let mut f = meta
-            .finding("Compose UI běží na iOS, ale Info.plist nemá CADisableMinimumFrameDurationOnPhone = true.")
-            .fix("Do Info.plist aplikace přidej `<key>CADisableMinimumFrameDurationOnPhone</key><true/>`.");
+        // Xcode projekt generovaný z XcodeGen/Tuist (necommitnutý .xcodeproj): klíč hledej
+        // ve specifikaci. Bez projektu, plistu i specifikace se nedá nic ověřit.
+        let spec = ["project.yml", "project.yaml", "Project.swift"]
+            .iter()
+            .map(|n| app.dir.join(n))
+            .find(|f| p.root.join(f).is_file());
+        if app.pbxproj.is_none() && plists.is_empty() {
+            match &spec {
+                Some(f)
+                    if p.read_to_string(f).is_some_and(|t| {
+                        // INFOPLIST_KEY_… nestačí, klíč musí být ve vlastnostech Info.plist.
+                        t.replace("INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone", "")
+                            .contains("CADisableMinimumFrameDurationOnPhone")
+                    }) =>
+                {
+                    continue
+                }
+                Some(_) => {}
+                None => continue,
+            }
+        }
+        let mut f = if only_setting {
+            meta.finding("Compose UI běží na iOS a CADisableMinimumFrameDurationOnPhone je jen v build setting INFOPLIST_KEY_…, které Xcode do Info.plist nezapíše.")
+                .fix("Přidej klíč do Info.plist: v Xcode Target → Info → Custom iOS Target Properties `CADisableMinimumFrameDurationOnPhone` (Boolean) = YES, build setting můžeš smazat.")
+        } else {
+            meta.finding("Compose UI běží na iOS, ale Info.plist nemá CADisableMinimumFrameDurationOnPhone = true.")
+                .fix("Do Info.plist aplikace přidej `<key>CADisableMinimumFrameDurationOnPhone</key><true/>`, nebo v Xcode Target → Info → Custom iOS Target Properties.")
+        };
         if let Some(first) = plists.first() {
             f = f.at((*first).clone(), None);
         } else if let Some(pbx) = &app.pbxproj_path {
             f = f.at(pbx.clone(), None);
+        } else if let Some(spec) = &spec {
+            f = f.at(spec.clone(), None);
         }
         out.push(f);
     }

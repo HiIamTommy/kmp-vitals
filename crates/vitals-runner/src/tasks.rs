@@ -144,18 +144,20 @@ pub fn plan_run(
                 config.run.android_variant.as_deref()
             });
             let (chosen, unknown) = match wanted {
-                Some(name) => match parsed.find(name) {
-                    Some(v) => (v, false),
-                    None => (
-                        Variant {
-                            name: name.to_string(),
-                            flavors: Vec::new(),
-                            build_type: String::new(),
-                            app_id: None,
-                        },
-                        true,
-                    ),
-                },
+                Some(name) => {
+                    match parsed.find_for(name, if release { "release" } else { "debug" }) {
+                        Some(v) => (v, false),
+                        None => (
+                            Variant {
+                                name: name.to_string(),
+                                flavors: Vec::new(),
+                                build_type: String::new(),
+                                app_id: None,
+                            },
+                            true,
+                        ),
+                    }
+                }
                 None => (
                     parsed.default_variant(if release { "release" } else { "debug" }),
                     false,
@@ -390,10 +392,17 @@ pub fn plan_test(
         let kinds = target_kinds(m);
         let names = targets(m);
         let has_android = kinds.contains(&"androidTarget") || kinds.contains(&"android");
+        let unit_tests = || {
+            m.script
+                .as_ref()
+                .map(AndroidVariants::parse)
+                .unwrap_or_default()
+                .unit_test_task()
+        };
         let chosen: Option<String> = if m.is_multiplatform() {
             match target {
                 TestTarget::All => Some("allTests".into()),
-                TestTarget::Android => has_android.then(|| "testDebugUnitTest".to_string()),
+                TestTarget::Android => has_android.then(unit_tests),
                 TestTarget::Ios => kinds
                     .contains(&"iosSimulatorArm64")
                     .then(|| "iosSimulatorArm64Test".to_string())
@@ -402,7 +411,7 @@ pub fn plan_test(
                     if let Some(pos) = kinds.iter().position(|k| *k == "jvm") {
                         Some(format!("{}Test", names[pos]))
                     } else if has_android {
-                        Some("testDebugUnitTest".into())
+                        Some(unit_tests())
                     } else {
                         Some("allTests".into())
                     }
@@ -412,7 +421,7 @@ pub fn plan_test(
             // Android modul bez KMP: `test` spustí unit testy všech variant.
             match target {
                 TestTarget::All => Some("test".into()),
-                TestTarget::Android | TestTarget::Default => Some("testDebugUnitTest".into()),
+                TestTarget::Android | TestTarget::Default => Some(unit_tests()),
                 TestTarget::Ios => None,
             }
         } else if m.kind == ModuleKind::Jvm {
@@ -473,6 +482,26 @@ mod tests {
             .join("../../fixtures")
             .join(name);
         Project::load(&p).unwrap()
+    }
+
+    #[test]
+    fn flavored_project_tests_and_flavor_shorthand() {
+        let p = fixture("android-flavors");
+        let c = Config::default();
+        // testDebugUnitTest je s flavory nejednoznačný, Gradle by ho odmítl.
+        assert_eq!(
+            plan_test(&p, &c, TestTarget::Default, None).unwrap().tasks,
+            [":app:testPlayDebugUnitTest"]
+        );
+        assert_eq!(
+            plan_test(&p, &c, TestTarget::Android, None).unwrap().tasks,
+            [":app:testPlayDebugUnitTest"]
+        );
+        let plan = plan_run(&p, &c, RunTarget::Android, None, false, Some("huawei")).unwrap();
+        assert_eq!(plan.tasks, [":app:installHuaweiDebug"]);
+        assert!(!plan.variants.unwrap().unknown);
+        let plan = plan_run(&p, &c, RunTarget::Android, None, true, Some("huawei")).unwrap();
+        assert_eq!(plan.tasks, [":app:installHuaweiRelease"]);
     }
 
     #[test]

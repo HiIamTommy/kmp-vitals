@@ -1025,3 +1025,190 @@ fn ci_print_for_ios_only_project() {
     assert!(!out.contains("android"), "{out}");
     assert!(!out.contains("GRADLE_USER_HOME"), "{out}");
 }
+
+#[test]
+fn rules_json_lists_unique_rules_for_every_area() {
+    let (code, out, err) = vitals(&["rules", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rules = v.as_array().expect("pole pravidel");
+    assert!(rules.len() >= 60, "{}", rules.len());
+    let mut ids: Vec<String> = rules
+        .iter()
+        .map(|r| r["id"].as_str().expect("id").to_string())
+        .collect();
+    let total = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), total, "duplicitní ID pravidel");
+    for prefix in ["BUILD-", "DEPS-", "IOS-", "AND-", "UI-", "TEST-"] {
+        assert!(ids.iter().any(|i| i.starts_with(prefix)), "chybí {prefix}");
+    }
+    let (code, out, _) = vitals(&["rules"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("BUILD-001"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn gradle_passes_arguments_through() {
+    let dir = project_with_fake_gradle(
+        "android-only",
+        "echo \"args: $*\"\necho 'BUILD SUCCESSFUL in 1s'",
+    );
+    let p = dir.path().to_str().unwrap();
+    let (code, out, err) = vitals(&[
+        "-C",
+        p,
+        "gradle",
+        "--verbose",
+        ":app:dependencies",
+        "--configuration",
+        "debugRuntimeClasspath",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("args: :app:dependencies --configuration debugRuntimeClasspath"),
+        "{out}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_gradle_task_returns_non_zero() {
+    let dir = project_with_fake_gradle(
+        "android-only",
+        "echo \"Task 'nope' not found in root project 'AndroidOnly'.\" >&2\necho 'BUILD FAILED in 1s'\nexit 1",
+    );
+    let (code, out, err) = vitals(&["-C", dir.path().to_str().unwrap(), "gradle", "nope"]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(format!("{out}{err}").contains("nope"), "{out}{err}");
+}
+
+/// SDK s falešným adb a emulátorem. Emulátor po spuštění „připojí“ emulator-5556
+/// (adb ho čte ze souboru) a zapíše své argumenty.
+#[cfg(unix)]
+fn fake_emulator_sdk(emulator_body: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let sdk = tempfile::tempdir().unwrap();
+    let state = sdk.path().join("state");
+    let tools = sdk.path().join("platform-tools");
+    let emu_dir = sdk.path().join("emulator");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(&emu_dir).unwrap();
+    let adb = format!(
+        "#!/bin/sh\n\
+if [ \"$1\" = \"-s\" ]; then shift; shift; fi\n\
+case \"$1 $2\" in\n\
+  \"devices -l\") echo 'List of devices attached'; if [ -f '{s}' ]; then echo 'emulator-5556 device product:sdk model:sdk_gphone64 transport_id:3'; fi ;;\n\
+  \"emu avd\") echo Pixel_Cold; echo OK ;;\n\
+  \"shell getprop\") if [ \"$3\" = sys.boot_completed ]; then echo 1; else echo 15; fi ;;\n\
+  *) exit 0 ;;\n\
+esac\n",
+        s = state.display()
+    );
+    let emulator = format!(
+        "#!/bin/sh\n\
+if [ \"$1\" = \"-list-avds\" ]; then echo Pixel_Cold; exit 0; fi\n\
+echo \"$*\" > '{a}'\n\
+{emulator_body}\n",
+        a = sdk.path().join("emulator-args").display()
+    )
+    .replace("STATE", &state.display().to_string());
+    for (path, body) in [
+        (tools.join("adb"), adb),
+        (emu_dir.join("emulator"), emulator),
+    ] {
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    sdk
+}
+
+#[cfg(unix)]
+#[test]
+fn devices_boot_starts_avd_headless_with_extra_args() {
+    let sdk = fake_emulator_sdk("touch 'STATE'\nsleep 30");
+    let home = sdk.path().to_str().unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_vitals"));
+    cmd.args(["devices", "boot", "Pixel_Cold"])
+        .env("NO_COLOR", "1")
+        .env("ANDROID_HOME", home)
+        .env(
+            "VITALS_EMULATOR_ARGS",
+            "-gpu swiftshader_indirect -no-snapshot",
+        )
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY");
+    let out = cmd.output().unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(stderr.contains("emulator-5556"), "{stderr}");
+    let args = std::fs::read_to_string(sdk.path().join("emulator-args")).unwrap();
+    assert!(
+        args.contains("-avd Pixel_Cold -gpu swiftshader_indirect -no-snapshot"),
+        "{args}"
+    );
+    if cfg!(target_os = "linux") {
+        assert!(
+            args.contains("-no-window"),
+            "bez displeje chybí -no-window: {args}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn emulator_that_exits_immediately_fails_fast() {
+    let sdk = fake_emulator_sdk("echo 'PANIC: Missing emulator engine' >&2\nexit 1");
+    let start = std::time::Instant::now();
+    let (code, out, err) = vitals_env(
+        &["devices", "boot", "Pixel_Cold"],
+        &[("ANDROID_HOME", sdk.path().to_str().unwrap())],
+    );
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(err.contains("hned skončil"), "{err}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "čekal celý timeout"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn devices_lists_stopped_avd_and_run_device_boots_it() {
+    let sdk = fake_emulator_sdk("touch 'STATE'\nsleep 30");
+    let env = [("ANDROID_HOME", sdk.path().to_str().unwrap())];
+    let (code, out, err) = vitals_env(&["devices", "--json"], &env);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let avd = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "Pixel_Cold")
+        .expect("vypnutý AVD v seznamu");
+    assert_eq!(avd["online"], false);
+    assert_eq!(avd["kind"], "emulator");
+
+    let script = "echo \"serial: $ANDROID_SERIAL\"\necho 'BUILD SUCCESSFUL in 1s'";
+    let dir = project_with_fake_gradle("android-only", script);
+    let (code, out, err) = vitals_env(
+        &[
+            "-C",
+            dir.path().to_str().unwrap(),
+            "run",
+            "--device",
+            "pixel_cold",
+            "--no-check",
+            "--verbose",
+        ],
+        &env,
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(err.contains("Startuji emulátor"), "{err}");
+    assert!(out.contains("serial: emulator-5556"), "{out}{err}");
+}

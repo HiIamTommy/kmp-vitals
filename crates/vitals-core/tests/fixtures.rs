@@ -563,3 +563,68 @@ fn kmp_ios_app_without_framework_integration() {
     let r = run(root);
     assert_eq!(rule_ids(&r), ["IOS-015"].into(), "{}", r.to_json());
 }
+
+/// Xcode projekt generovaný z XcodeGen/Tuist se často necommituje. UI-001 pak nesmí hlásit
+/// chybu naslepo: klíč hledá ve specifikaci, bez ní nic neověřuje.
+#[test]
+fn compose_ui_key_with_generated_xcode_project() {
+    let dir = copy_fixture("compose-mp");
+    let ios = dir.path().join("iosApp");
+    std::fs::remove_dir_all(ios.join("iosApp.xcodeproj")).unwrap();
+    std::fs::remove_file(ios.join("iosApp/Info.plist")).unwrap();
+    assert!(!rule_ids(&run(dir.path())).contains("UI-001"));
+
+    std::fs::write(
+        ios.join("project.yml"),
+        "name: iosApp\ntargets:\n  iosApp:\n    type: application\n",
+    )
+    .unwrap();
+    let r = run(dir.path());
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.rule == "UI-001")
+        .expect("specifikace bez klíče");
+    assert_eq!(
+        f.location.as_ref().map(|l| l.file.clone()),
+        Some(PathBuf::from("iosApp/project.yml"))
+    );
+
+    // Build setting INFOPLIST_KEY_… klíč do Info.plist nezapíše (aplikace by spadla).
+    std::fs::write(
+        ios.join("project.yml"),
+        "name: iosApp\ntargets:\n  iosApp:\n    settings:\n      INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone: YES\n",
+    )
+    .unwrap();
+    assert!(rule_ids(&run(dir.path())).contains("UI-001"));
+
+    std::fs::write(
+        ios.join("project.yml"),
+        "name: iosApp\ntargets:\n  iosApp:\n    info:\n      path: iosApp/Info.plist\n      properties:\n        CADisableMinimumFrameDurationOnPhone: true\n",
+    )
+    .unwrap();
+    assert!(!rule_ids(&run(dir.path())).contains("UI-001"));
+}
+
+/// Generovaný Info.plist s INFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone: Xcode klíč
+/// nezapíše a ComposeUIViewController spadne (zjištěno e2e testem na simulátoru).
+#[test]
+fn compose_ui_key_only_in_build_setting_is_reported() {
+    let dir = copy_fixture("compose-mp");
+    let ios = dir.path().join("iosApp");
+    std::fs::remove_file(ios.join("iosApp/Info.plist")).unwrap();
+    let pbx = ios.join("iosApp.xcodeproj/project.pbxproj");
+    let text = std::fs::read_to_string(&pbx).unwrap().replacen(
+        "buildSettings = {",
+        "buildSettings = {\n\t\t\t\tGENERATE_INFOPLIST_FILE = YES;\n\t\t\t\tINFOPLIST_KEY_CADisableMinimumFrameDurationOnPhone = YES;",
+        1,
+    );
+    std::fs::write(&pbx, text).unwrap();
+    let r = run(dir.path());
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.rule == "UI-001")
+        .expect("UI-001 i s build settingem");
+    assert!(f.message.contains("INFOPLIST_KEY"), "{}", f.message);
+}

@@ -1,0 +1,134 @@
+name: E2E
+
+# Vitals proti skutečným projektům: Android emulátor na Linuxu a iOS simulátor na macOS.
+# Projekty jsou v e2e/projects, testy v e2e/android.sh a e2e/ios.sh.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  # macOS joby čekají na runner i desítky minut, rozběhnutý běh se nezahazuje.
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Android emulátor (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: android-app
+            app: dev.vitals.e2e.android
+            activity: dev.vitals.e2e.android.MainActivity
+          - project: kmp-app
+            app: dev.vitals.e2e.kmp
+            activity: dev.vitals.e2e.kmp.MainActivity
+    env:
+      E2E_OUT: ${{ github.workspace }}/e2e-out
+      # Emulátor, který Vitals sám nastartuje (`vitals run --device <AVD>`), běží bez okna.
+      VITALS_EMULATOR_ARGS: -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build vitals
+        run: |
+          cargo build --release -p vitals-cli
+          echo "VITALS=$PWD/target/release/vitals" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Statické fixtures mají prázdný gradle-wrapper.jar (Gradle v nich neběží), validace by selhala.
+          validate-wrappers: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          avd-name: vitals_e2e
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          disable-animations: true
+          script: bash e2e/android.sh e2e/projects/${{ matrix.project }} ${{ matrix.app }} ${{ matrix.activity }}
+      - name: Upload output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-android-${{ matrix.project }}
+          path: e2e-out
+          if-no-files-found: ignore
+
+  ios:
+    name: iOS simulátor (${{ matrix.project }})
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: ios-app
+            bundle: dev.vitals.e2e.ios
+            dir: e2e/projects/ios-app
+            spec: e2e/projects/ios-app/project.yml
+          - project: kmp-app
+            bundle: dev.vitals.e2e.kmp.ios
+            dir: e2e/projects/kmp-app
+            spec: e2e/projects/kmp-app/iosApp/project.yml
+    env:
+      E2E_OUT: ${{ github.workspace }}/e2e-out
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build vitals
+        run: |
+          cargo build --release -p vitals-cli
+          echo "VITALS=$PWD/target/release/vitals" >> "$GITHUB_ENV"
+      - name: Tools
+        run: |
+          brew install xcodegen swiftlint jq || true
+          xcodebuild -version
+          xcrun simctl list runtimes
+      - uses: actions/setup-java@v5
+        if: matrix.project == 'kmp-app'
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.project == 'kmp-app'
+        with:
+          validate-wrappers: false
+      - name: Kotlin/Native cache
+        if: matrix.project == 'kmp-app'
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ hashFiles('e2e/projects/kmp-app/gradle/libs.versions.toml') }}
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ${{ matrix.spec }}
+      - name: Test on simulator
+        run: bash e2e/ios.sh ${{ matrix.dir }} ${{ matrix.bundle }}
+      - name: Upload output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-ios-${{ matrix.project }}
+          path: |
+            e2e-out
+            ~/Library/Logs/DiagnosticReports/*.ips
+          if-no-files-found: ignore

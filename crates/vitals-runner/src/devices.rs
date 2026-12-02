@@ -273,11 +273,11 @@ fn ios_physical() -> Vec<Device> {
 /// Všechna zařízení. iOS jen na macOS.
 pub fn list_all(root: &Path) -> Vec<Device> {
     let mut out = Vec::new();
-    if let Some(connected) = android_connected(root) {
-        let avds = android_avds(root, &connected);
-        out.extend(connected);
-        out.extend(avds);
-    }
+    // Vypnuté emulátory ukaž, i když adb nejde spustit (např. chybí platform-tools v PATH).
+    let connected = android_connected(root).unwrap_or_default();
+    let avds = android_avds(root, &connected);
+    out.extend(connected);
+    out.extend(avds);
     if cfg!(target_os = "macos") {
         out.extend(ios_physical());
         if let Ok(sims) = ios::list_simulators() {
@@ -304,8 +304,13 @@ pub fn start_avd(root: &Path, avd: &str, timeout: Duration) -> Result<String, St
         .into_iter()
         .map(|d| d.id)
         .collect();
-    Command::new(emulator)
+    let extra = emulator_args(
+        std::env::var("VITALS_EMULATOR_ARGS").ok().as_deref(),
+        is_headless(),
+    );
+    let mut child = Command::new(emulator)
         .args(["-avd", avd])
+        .args(&extra)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -315,6 +320,19 @@ pub fn start_avd(root: &Path, avd: &str, timeout: Duration) -> Result<String, St
     let mut serial: Option<String> = None;
     while start.elapsed() < timeout {
         std::thread::sleep(Duration::from_secs(2));
+        // Emulátor, který hned skončí (chybí KVM/HAXM, displej, poškozené AVD), nemá smysl čekat.
+        if serial.is_none() {
+            if let Ok(Some(status)) = child.try_wait() {
+                let args = if extra.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Argumenty navíc: {}.", extra.join(" "))
+                };
+                return Err(format!(
+                    "emulátor {avd} hned skončil ({status}).{args} Spusť `emulator -avd {avd}` ručně a podívej se na chybu (chybí akcelerace KVM/HAXM, displej, místo na disku?)."
+                ));
+            }
+        }
         if serial.is_none() {
             serial = android_connected(root)
                 .unwrap_or_default()
@@ -335,6 +353,28 @@ pub fn start_avd(root: &Path, avd: &str, timeout: Duration) -> Result<String, St
         "emulátor {avd} nenastartoval do {} s",
         timeout.as_secs()
     ))
+}
+
+/// Bez grafického prostředí (Linux bez DISPLAY/WAYLAND_DISPLAY, typicky CI) se emulátor
+/// s oknem nespustí.
+fn is_headless() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("DISPLAY").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+}
+
+/// Argumenty emulátoru navíc: `VITALS_EMULATOR_ARGS` (oddělené mezerami) a `-no-window`
+/// bez displeje.
+pub fn emulator_args(env: Option<&str>, headless: bool) -> Vec<String> {
+    let mut args: Vec<String> = env
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    if headless && !args.iter().any(|a| a == "-no-window") {
+        args.push("-no-window".into());
+    }
+    args
 }
 
 /// Nastartuje simulátor (bez čekání na okno).
@@ -376,6 +416,17 @@ mod tests {
         assert_eq!(d[0].id, "00008110-001");
         assert!(d[0].online);
         assert_eq!(d[0].os.as_deref(), Some("iOS 18.1"));
+    }
+
+    #[test]
+    fn extra_emulator_args() {
+        assert!(emulator_args(None, false).is_empty());
+        assert_eq!(emulator_args(None, true), ["-no-window"]);
+        assert_eq!(
+            emulator_args(Some(" -gpu  swiftshader_indirect -no-window "), true),
+            ["-gpu", "swiftshader_indirect", "-no-window"]
+        );
+        assert_eq!(emulator_args(Some("-no-snapshot"), false), ["-no-snapshot"]);
     }
 
     #[test]
