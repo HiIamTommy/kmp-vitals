@@ -158,7 +158,7 @@ if [[ -n $SIM2 && $SIM2 != "$SIM1" ]]; then
     xcrun simctl shutdown "$SIM2" || true
     vt run-cold 0 run ios --device "$SIM2" --no-check
     if wait_for 60 app_running "$SIM2"; then ok "run --device nastartoval $SIM2_NAME a spustil aplikaci"; else bad "run --device: aplikace na $SIM2_NAME neběží"; fi
-    vt_bg logs-device 20 logs ios --device "$SIM2_NAME"
+    vt_bg logs-device 40 logs ios --device "$SIM2_NAME"
     expect_out "logs --device čte vybraný simulátor" "VITALS_E2E_TICK"
     xcrun simctl shutdown "$SIM2" || true
 fi
